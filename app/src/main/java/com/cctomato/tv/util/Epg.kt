@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 class EpgIndex {
     val byId: MutableMap<String, String> = mutableMapOf()
     val byName: MutableMap<String, String> = mutableMapOf()
-    /** tvg-id 或频道名 -> 节目列表 */
+    /** tvg-id 或频道名 -> 节目列表（当前界面未使用节目单，保持为空） */
     val programs: MutableMap<String, List<EpgProgram>> = mutableMapOf()
 
     fun iconFor(tvgId: String, name: String): String {
@@ -45,8 +45,8 @@ class EpgIndex {
     internal val displayIndex: MutableMap<String, String> = mutableMapOf()
 
     companion object {
-        fun normalize(value: String): String =
-            value.lowercase().replace(Regex("[\\s\\-\\_.,，。·:：'\"“”‘’!！?？()（）\\[\\]【】]"), "")
+        private val NORMALIZE = Regex("[\\s\\-\\_.,，。·:：'\"“”‘’!！?？()（）\\[\\]【】]")
+        fun normalize(value: String): String = value.lowercase().replace(NORMALIZE, "")
     }
 }
 
@@ -66,6 +66,9 @@ object EpgRepository {
             .readTimeout(25, TimeUnit.SECONDS)
             .build()
     }
+    private val CHANNEL_PATTERN = Regex("<channel\\b([^>]*)>([\\s\\S]*?)</channel>")
+    private val ICON_PATTERN = Regex("<icon\\b[^>]*src=\"([^\"]*)\"")
+    private val DISPLAY_NAME_PATTERN = Regex("<display-name\\b[^>]*>([^<]*)</display-name>")
 
     fun empty(): EpgIndex = EpgIndex()
 
@@ -91,9 +94,14 @@ object EpgRepository {
         return result
     }
 
+    /**
+     * 只解析 <channel> 台标（对齐鸿蒙 EpgRepository：界面只用台标）。
+     *
+     * EPG 体积可达数 MB、包含数万条 <programme>；逐条解析在 Android 的正则实现上非常慢，
+     * 且这些节目单当前没有任何界面使用，因此跳过 <programme>，只做轻量的频道台标索引。
+     */
     fun parse(xml: String, result: EpgIndex) {
-        val channelPattern = Regex("<channel\\b([^>]*)>([\\s\\S]*?)</channel>")
-        for (match in channelPattern.findAll(xml)) {
+        for (match in CHANNEL_PATTERN.findAll(xml)) {
             val attrs = match.groupValues[1]
             val body = match.groupValues[2]
             val id = attr(attrs, "id")
@@ -107,53 +115,7 @@ object EpgRepository {
                 }
             }
         }
-
-        // 节目单 <programme start="20260101120000 +0800" stop="..." channel="id"><title>..</title><desc>..</desc></programme>
-        val progPattern = Regex("<programme\\b([^>]*)>([\\s\\S]*?)</programme>")
-        val grouped = mutableMapOf<String, MutableList<EpgProgram>>()
-        val channelIndex = mutableMapOf<String, MutableList<String>>()
-        for (match in progPattern.findAll(xml)) {
-            val attrs = match.groupValues[1]
-            val body = match.groupValues[2]
-            val channel = attr(attrs, "channel").trim()
-            if (channel.isEmpty()) continue
-            val title = tagText(body, "title")
-            if (title.isEmpty()) continue
-            val desc = tagText(body, "desc")
-            val startMs = parseXmltvTime(attr(attrs, "start"))
-            val endMs = parseXmltvTime(attr(attrs, "stop"))
-            grouped.getOrPut(channel) { mutableListOf() }.add(EpgProgram(channel, title, desc, startMs, endMs))
-        }
-        for (names in displayNamesByChannel(xml)) {
-            for (name in names.second) {
-                channelIndex.getOrPut(EpgIndex.normalize(name)) { mutableListOf() }.add(names.first)
-            }
-        }
-        for ((channel, list) in grouped) {
-            list.sortBy { it.startMs }
-            result.programs[channel] = list
-            channelIndex[EpgIndex.normalize(channel)]?.add(channel)
-            channelIndex[channel]?.add(channel)
-        }
-        // 频道展示名 -> 对应节目单的索引
-        for (match in channelPattern.findAll(xml)) {
-            val id = attr(match.groupValues[1], "id").trim()
-            if (id.isEmpty()) continue
-            val list = result.programs[id] ?: continue
-            for (name in displayNames(match.groupValues[2])) {
-                result.displayIndex[name] = id
-                result.displayIndex[EpgIndex.normalize(name)] = id
-                if (!result.programs.containsKey(name)) {
-                    result.programs[name] = list
-                }
-            }
-            if (!result.programs.containsKey(id)) {
-                result.programs[id] = list
-            }
-        }
     }
-
-    private fun displayNamesByChannel(xml: String): List<Pair<String, List<String>>> = emptyList()
 
     private fun attr(attrs: String, name: String): String {
         val match = Regex("$name=\"([^\"]*)\"").find(attrs)
@@ -161,51 +123,16 @@ object EpgRepository {
     }
 
     private fun iconOf(body: String): String {
-        val match = Regex("<icon\\b[^>]*src=\"([^\"]*)\"").find(body)
+        val match = ICON_PATTERN.find(body)
         return match?.groupValues?.get(1)?.trim() ?: ""
     }
 
     private fun displayNames(body: String): List<String> {
         val names = mutableListOf<String>()
-        for (match in Regex("<display-name\\b[^>]*>([^<]*)</display-name>").findAll(body)) {
+        for (match in DISPLAY_NAME_PATTERN.findAll(body)) {
             val name = match.groupValues[1].trim()
             if (name.isNotEmpty()) names.add(name)
         }
         return names
-    }
-
-    private fun tagText(body: String, tag: String): String {
-        val match = Regex("<$tag\\b[^>]*>([\\s\\S]*?)</$tag>").find(body)
-        return match?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
-    }
-
-    /** XMLTV 时间：yyyyMMddHHmmss [±HHMM] */
-    private fun parseXmltvTime(text: String): Long {
-        val clean = text.trim()
-        if (clean.length < 14) return 0L
-        try {
-            val digits = clean.substring(0, 14)
-            val year = digits.substring(0, 4).toInt()
-            val month = digits.substring(4, 6).toInt()
-            val day = digits.substring(6, 8).toInt()
-            val hour = digits.substring(8, 10).toInt()
-            val minute = digits.substring(10, 12).toInt()
-            val second = digits.substring(12, 14).toInt()
-            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
-            cal.clear()
-            cal.set(year, month - 1, day, hour, minute, second)
-            var ms = cal.timeInMillis
-            // 时区偏移
-            val tzMatch = Regex("([+-])(\\d{2})(\\d{2})").find(clean.substring(14))
-            if (tzMatch != null) {
-                val sign = if (tzMatch.groupValues[1] == "+") 1 else -1
-                val hours = tzMatch.groupValues[2].toInt()
-                val minutes = tzMatch.groupValues[3].toInt()
-                ms -= sign * ((hours * 60L + minutes) * 60_000L)
-            }
-            return ms
-        } catch (e: Exception) {
-            return 0L
-        }
     }
 }

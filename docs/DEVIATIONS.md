@@ -23,7 +23,7 @@
 | 缓存管理 | `RemoteCache.ets` + `CachePage` | `data/cache/RemoteCache.kt` + `ui/settings/CacheScreen.kt`（按来源清理 + 清空全部） | ✅ 对等 |
 | 设置页 | `SettingsPage.ets` | `ui/settings/SettingsScreen.kt`（分区对齐、弹层编辑、扫码、缓存摘要） | ✅ 对等 |
 | 流媒体页（最近链接、协议 chip、扫码） | `MediaStreamPage.ets` | `ui/stream/MediaStreamScreen.kt` | ✅ 对等 |
-| IPTV（m3u/txt 解析、分组、EPG 台标、记录、扫码） | `IptvPage.ets` + `IptvParser` + `EpgRepository` | `ui/iptv/IptvScreen.kt` + `util/IptvParser.kt` + `util/Epg.kt`（模糊匹配 + 节目单解析） | ✅ 对等 |
+| IPTV（m3u/txt 解析、分组、EPG 台标、记录、扫码） | `IptvPage.ets` + `IptvParser` + `EpgRepository` | `ui/iptv/IptvScreen.kt` + `util/IptvParser.kt` + `util/Epg.kt`（模糊匹配；仅解析 `<channel>` 台标） | ✅ 对等 |
 | 智慧屏手机扫码填写 | 自研二维码 + TCP HTTP 服务 | zxing 二维码 + NanoHTTPD（同样 8765–8785、一次性 token、GET/POST、403） | ✅ 对等 |
 | 大屏/遥控器 | ArkUI 焦点系统 | `ui/Layout.kt` 断点 + `ui/components/Focus.kt` 焦点高亮 + 宽屏 NavigationRail 常驻 + 视频/图片页 DPAD | ✅ 对等（见 §5） |
 
@@ -72,7 +72,7 @@
 4. **键盘/遥控器**：视频页实现 DPAD 中间键播放暂停、左右 seek（IPTV 换台）、上下（IPTV 节目单选台/选分类、非 IPTV 唤出工具栏）、左/右切列、确认换台；图片查看器支持左右切图、确认键切换 2.5×/复位；`ui/components/Focus.kt` 为来源卡片/文件行/IPTV 频道/设置行提供 `forceTvLayout` 下的焦点高亮，首页首个来源卡片自动获得默认焦点；宽屏 NavigationRail 在普通二级页面常驻。其余页面的焦点顺序依赖 Compose 默认焦点系统，未逐页做 TV 走查。
 5. **音频歌词**：主界面内联滚动歌词并随播放高亮（对齐鸿蒙）；音频信息面板通过头部“信息”按钮弹出。
 6. **扫描填写（PairingServer）** 的 HTML 表单与鸿蒙版对齐，但 Android 13+ 在部分设备上后台 Wi-Fi 获取局域网 IP 可能返回空，`LanAddress.firstIpv4` 回退 `127.0.0.1`（仅本机可达）。
-7. **EPG 台标**：`EpgRepository` 支持 `<channel>` 台标与 `<programme>` 节目单解析；界面使用台标（含名称模糊包含匹配），节目单 UI 未实现（鸿蒙版也仅用于台标）。设置里的 `epgUrl` 优先于 m3u 头部 `x-tvg-url`（对齐鸿蒙）。
+7. **EPG 台标**：`EpgRepository` 只解析 `<channel>` 台标（含名称模糊包含匹配），**不解析** `<programme>` 节目单（对齐鸿蒙版，界面仅使用台标；EPG 可达 7MB / 数万条节目单，逐条解析在 Android 上非常慢且无人使用）。EPG 在后台异步加载，不阻塞频道列表显示。设置里的 `epgUrl` 优先于 m3u 头部 `x-tvg-url`（对齐鸿蒙）。
 8. **`FtpFs` 显式 FTPS**：端口 21 时按 AUTH TLS 处理；部分服务器要求 `execPBSZ/execPROT` 顺序或证书配置，需真机验证。
 9. **SMB / FTP 真实服务器未在本机验证**：已通过 smbj / commons-net 编译与接口适配，但模拟器冒烟只覆盖了本机目录与 WebDAV（见下）。
 10. **文档预览渲染尺寸**：DOCX/PPTX 在窄屏上按固定纸张宽度渲染，需要双指缩放查看；与鸿蒙版 `maximum-scale=6` 一致。

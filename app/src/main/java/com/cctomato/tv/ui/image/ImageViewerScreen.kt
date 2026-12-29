@@ -9,8 +9,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -307,17 +310,29 @@ fun ImageViewerScreen(
                                         }
                                     })
                                 }
-                                .pointerInput(Unit) {
-                                    detectTransformGestures { _, pan, zoomChange, _ ->
-                                        if (isCurrent) {
-                                            val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
-                                            zoom = nextZoom
-                                            offset = if (nextZoom > 1.01f) {
-                                                Offset(offset.x + pan.x, offset.y + pan.y)
-                                            } else {
-                                                Offset.Zero
+                                .pointerInput(isCurrent) {
+                                    // 自定义缩放/平移手势：
+                                    // - 单指且未放大时不消费事件，交给 HorizontalPager 左右切换；
+                                    // - 双指（缩放）或已放大（平移）时才消费事件。
+                                    if (!isCurrent) return@pointerInput
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            if (pressedCount > 1 || zoom > 1.01f) {
+                                                val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
+                                                zoom = nextZoom
+                                                offset = if (nextZoom > 1.01f) {
+                                                    Offset(offset.x + panChange.x, offset.y + panChange.y)
+                                                } else {
+                                                    Offset.Zero
+                                                }
+                                                event.changes.forEach { it.consume() }
                                             }
-                                        }
+                                        } while (event.changes.any { it.pressed })
                                     }
                                 }
                         )

@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,7 +123,8 @@ fun BrowseScreen(
     val source: FileSource? = remember(sourceId) { container.findSource(sourceId) }
     val settings = container.settings()
 
-    var path by remember { mutableStateOf(PathGuard.normalize(initialPath)) }
+    // 路径用 rememberSaveable：进入图片/视频等预览页再返回时恢复到原来的目录，而不是重置为根目录
+    var path by rememberSaveable(sourceId) { mutableStateOf(PathGuard.normalize(initialPath)) }
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
@@ -183,7 +185,8 @@ fun BrowseScreen(
             error = "来源不存在"
             return@LaunchedEffect
         }
-        load(PathGuard.normalize(initialPath), showLoading = true)
+        // 使用当前 path（从预览页返回时为 rememberSaveable 恢复的目录）
+        load(path, showLoading = true)
     }
 
     fun openDirectory(target: String) {

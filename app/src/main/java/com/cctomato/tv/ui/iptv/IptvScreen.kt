@@ -89,6 +89,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
+/** 共享 HTTP 客户端（避免每次刷新都新建线程池） */
+private val iptvHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+}
+
 /** IPTV 页（对齐鸿蒙 IptvPage：m3u/txt 解析、分组、EPG 台标、播放记录、扫码填写） */
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
@@ -118,6 +123,27 @@ fun IptvScreen(
     var pairingServer by remember { mutableStateOf<PairingServer?>(null) }
     val playlistUrl = settings.iptvUrl
     var loadedUrl by remember { mutableStateOf("") }
+    // EPG 加载令牌：新请求会覆盖旧请求的结果
+    val epgToken = remember { IntArray(1) }
+
+    /** EPG 台标异步加载：不阻塞频道列表显示（EPG 可能数 MB，下载耗时明显） */
+    fun loadEpg(url: String) {
+        if (url.isEmpty()) {
+            epgToken[0]++
+            epg = EpgIndex()
+            return
+        }
+        val myToken = epgToken[0] + 1
+        epgToken[0] = myToken
+        scope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) { EpgRepository.load(url) }
+            } catch (e: Exception) {
+                EpgIndex()
+            }
+            if (myToken == epgToken[0]) epg = loaded
+        }
+    }
 
     fun refreshFromUrl() {
         val target = container.settings().iptvUrl
@@ -130,9 +156,8 @@ fun IptvScreen(
         scope.launch {
             try {
                 val content = withContext(Dispatchers.IO) {
-                    val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
                     val req = Request.Builder().url(target).header("User-Agent", "Mozilla/5.0 (Linux; Android) TomatoTV/1.9").build()
-                    client.newCall(req).execute().use { resp ->
+                    iptvHttpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                         resp.body?.string() ?: ""
                     }
@@ -144,13 +169,9 @@ fun IptvScreen(
                 groups = IptvParser.group(parsed)
                 selectedGroup = 0
                 loadedUrl = target
-                // EPG 地址：设置里的 epgUrl 优先，其次 m3u 头部 x-tvg-url（对齐鸿蒙）
+                // EPG 地址：设置里的 epgUrl 优先，其次 m3u 头部 x-tvg-url（对齐鸿蒙）；异步加载不阻塞列表
                 val epgUrl = container.settings().epgUrl.ifEmpty { IptvParser.epgUrl(content) }
-                epg = if (epgUrl.isNotEmpty()) {
-                    withContext(Dispatchers.IO) { EpgRepository.load(epgUrl) }
-                } else {
-                    EpgIndex()
-                }
+                loadEpg(epgUrl)
                 Logger.info("Iptv", "已解析 ${parsed.size} 个频道，${groups.size} 个分组")
             } catch (e: Exception) {
                 error = when {
@@ -172,14 +193,13 @@ fun IptvScreen(
                 groups = emptyList()
             }
             loadedUrl = ""
-            epg = EpgIndex()
+            loadEpg("")
             return@LaunchedEffect
         }
         if (playlistUrl != loadedUrl || channels.isEmpty()) {
             refreshFromUrl()
         } else if (container.settings().epgUrl.isNotEmpty()) {
-            val url = container.settings().epgUrl
-            epg = withContext(Dispatchers.IO) { EpgRepository.load(url) }
+            loadEpg(container.settings().epgUrl)
         }
     }
 

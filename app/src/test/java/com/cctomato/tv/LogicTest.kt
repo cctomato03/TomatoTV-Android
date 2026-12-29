@@ -386,6 +386,23 @@ class LogicTest {
     }
 
     @Test
+    fun epgParseChannelsOnly() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <channel id="c1"><display-name lang="zh">CCTV-1</display-name><icon src="http://logo/c1.png"/></channel>
+              <programme channel="c1" start="20260101120000 +0800" stop="20260101130000 +0800"><title>T</title></programme>
+            </tv>
+        """.trimIndent()
+        val index = com.cctomato.tv.util.EpgIndex()
+        com.cctomato.tv.util.EpgRepository.parse(xml, index)
+        assertEquals("http://logo/c1.png", index.byId["c1"])
+        assertEquals("http://logo/c1.png", index.iconFor("", "CCTV-1"))
+        // 节目单不再解析（界面只用台标，避免大 EPG 阻塞）
+        assertTrue(index.programs.isEmpty())
+    }
+
+    @Test
     fun iptvGroupFallback() {
         val channels = listOf(
             com.cctomato.tv.model.IptvChannel(name = "A", url = "http://a/1.m3u8", group = ""),
