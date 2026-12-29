@@ -11,6 +11,8 @@ app/build/
 .kotlin/
 *.jks
 *.keystore
+/keystore/
+/keystore.properties
 *.apk
 *.aab
 *.ap_

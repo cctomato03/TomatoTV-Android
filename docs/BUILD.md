@@ -67,7 +67,22 @@ adb shell am start -n com.cctomato.tv/.MainActivity
 
 ## 签名
 
-本工程默认 debug 签名。发布前请在 `app/build.gradle.kts` 中配置自己的 `signingConfigs`，证书不入库。
+Release 签名配置在 `app/build.gradle.kts` 中读取，支持两种来源（环境变量优先）：
+
+1. **本地**：在工程根目录创建 `keystore.properties`（已加入 `.gitignore`，不入库），格式见 `keystore.properties.example`：
+
+   ```properties
+   storeFile=keystore/release.jks
+   storePassword=<你的密钥库密码>
+   keyAlias=tomatotv
+   keyPassword=<你的密钥密码>
+   ```
+
+2. **CI**：通过 GitHub Secrets 注入环境变量 `RELEASE_KEYSTORE_PATH`（由 `RELEASE_KEYSTORE_BASE64` 解码得到）、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`。
+
+若既没有 `keystore.properties` 也没有环境变量，`assembleRelease` 会回退为未签名构建（`app-release-unsigned.apk`）；配置后产物为已签名的 `app-release.apk`，可用 `apksigner verify --print-certs` 校验。
+
+> 密钥库与密码不要提交到仓库；请妥善保管，丢失后无法升级已安装的同一应用。
 
 ## GitHub Actions（CI / Release）
 
@@ -77,7 +92,9 @@ adb shell am start -n com.cctomato.tv/.MainActivity
 - Pull Request：运行单元测试与构建（不创建 Release）；
 - 手动 `workflow_dispatch`。
 
-产物命名：`TomatoTV-Android-<短SHA>-debug.apk`、`TomatoTV-Android-<短SHA>-release-unsigned.apk`、`SHA256SUMS.txt`；Release tag 为 `build-<run_number>`。
+若仓库配置了签名 Secrets（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`），Release APK 会自动签名并校验；否则回退为未签名 APK。
+
+产物命名：`TomatoTV-Android-<短SHA>-debug.apk`、`TomatoTV-Android-<短SHA>-release-signed.apk`（或 `-release-unsigned.apk`）、`SHA256SUMS.txt`；Release tag 为 `build-<run_number>`。
 
 ## 常见问题
 
