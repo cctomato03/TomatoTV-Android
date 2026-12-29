@@ -94,7 +94,7 @@ Release 签名配置在 `app/build.gradle.kts` 中读取，支持两种来源（
 
 若仓库配置了签名 Secrets（`RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`），Release APK 会自动签名并校验；否则回退为未签名 APK。
 
-产物命名：`TomatoTV-Android-<短SHA>-debug.apk`、`TomatoTV-Android-<短SHA>-release-signed.apk`（或 `-release-unsigned.apk`）、`SHA256SUMS.txt`；Release tag 为 `build-<run_number>`。
+产物命名：`TomatoTV-Android-<版本号>-debug.apk`、`TomatoTV-Android-<版本号>-release-signed.apk`（或 `-release-unsigned.apk`）、`SHA256SUMS.txt`，版本号取自 AGP 生成的 `output-metadata.json` 中的 `versionName`（当前为 `1.9.0`）；Release tag 为 `build-<run_number>`。
 
 ## 常见问题
 

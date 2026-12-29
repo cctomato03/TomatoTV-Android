@@ -111,20 +111,27 @@ jobs:
         id: package
         run: |
           set -e
-          SHORT_SHA="${GITHUB_SHA::7}"
+          # 版本号取自 AGP 生成的 output-metadata.json（versionName），避免手写解析 gradle 文件
+          VERSION=$(sed -n 's/.*"versionName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' app/build/outputs/apk/release/output-metadata.json | head -n 1)
+          if [ -z "$VERSION" ]; then
+            echo "无法从 output-metadata.json 读取 versionName" >&2
+            exit 1
+          fi
+          echo "版本: $VERSION"
           mkdir -p artifacts
           DEBUG_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
           RELEASE_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          DEBUG_APK="artifacts/TomatoTV-Android-${SHORT_SHA}-debug.apk"
+          DEBUG_APK="artifacts/TomatoTV-Android-${VERSION}-debug.apk"
           if echo "$RELEASE_SRC" | grep -q "unsigned"; then
-            RELEASE_APK="artifacts/TomatoTV-Android-${SHORT_SHA}-release-unsigned.apk"
+            RELEASE_APK="artifacts/TomatoTV-Android-${VERSION}-release-unsigned.apk"
           else
-            RELEASE_APK="artifacts/TomatoTV-Android-${SHORT_SHA}-release-signed.apk"
+            RELEASE_APK="artifacts/TomatoTV-Android-${VERSION}-release-signed.apk"
           fi
           cp "$DEBUG_SRC" "$DEBUG_APK"
           cp "$RELEASE_SRC" "$RELEASE_APK"
           sha256sum "$DEBUG_APK" "$RELEASE_APK" > "artifacts/SHA256SUMS.txt"
           ls -lh artifacts
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "debug_apk=$(basename "$DEBUG_APK")" >> "$GITHUB_OUTPUT"
           echo "release_apk=$(basename "$RELEASE_APK")" >> "$GITHUB_OUTPUT"
           echo "signed=${{ steps.signing.outputs.signed }}" >> "$GITHUB_OUTPUT"
@@ -151,7 +158,7 @@ jobs:
 
             - 提交：`${{ github.sha }}`
             - 分支：`${{ github.ref_name }}`
-            - 版本：1.9.0（versionCode 1000900）
+            - 版本：${{ steps.package.outputs.version }}（versionCode 1000900）
             - Release 签名：${{ steps.signing.outputs.signed == 'true' && '已签名（v2 签名，可直接安装）' || '未签名（需自行签名后安装）' }}
 
             ### 下载
