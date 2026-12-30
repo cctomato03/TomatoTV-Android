@@ -412,4 +412,89 @@ class LogicTest {
         assertEquals("未分类", groups[0].first)
         assertEquals("新闻", groups[1].first)
     }
+
+    @Test
+    fun iptvParserCrlfAndDedupe() {
+        // CRLF 换行、频道名含逗号、重复频道（同分组同 URL）去重、同 URL 不同分组保留
+        val m3u = "#EXTM3U\r\n" +
+            "#EXTINF:-1 tvg-id=\"c1\" group-title=\"央视\",CCTV-1, 综合\r\n" +
+            "http://example.com/cctv1.m3u8\r\n" +
+            "#EXTINF:-1 tvg-id=\"c1\" group-title=\"央视\",CCTV-1, 综合\r\n" +
+            "http://example.com/cctv1.m3u8\r\n" +
+            "#EXTINF:-1 group-title=\"卫视\",CCTV-1 备用\r\n" +
+            "http://example.com/cctv1.m3u8\r\n"
+        val channels = com.cctomato.tv.util.IptvParser.parse(m3u)
+        assertEquals(2, channels.size)
+        assertEquals("CCTV-1, 综合", channels[0].name)
+        assertEquals("央视", channels[0].group)
+        assertEquals("卫视", channels[1].group)
+        // TXT 行尾标点清理 + CRLF
+        val txt = "央视,#genre#\r\nCCTV-1,http://example.com/1.m3u8\r\nCCTV-1,http://example.com/1.m3u8\r\n"
+        val parsed = com.cctomato.tv.util.IptvParser.parse(txt)
+        assertEquals(1, parsed.size)
+        assertEquals("CCTV-1", parsed[0].name)
+    }
+
+    @Test
+    fun iptvParserLargeList() {
+        // 2 万频道大列表：验证解析耗时与结果数量（曾经在主线程解析导致 ANR）
+        val sb = StringBuilder(1_000_000)
+        sb.append("#EXTM3U\n")
+        for (i in 0 until 20_000) {
+            sb.append("#EXTINF:-1 tvg-id=\"id$i\" tvg-logo=\"http://logo/$i.png\" group-title=\"分组${i % 50}\",频道$i\n")
+            sb.append("http://example.com/live/$i.m3u8\n")
+        }
+        val start = System.nanoTime()
+        val channels = com.cctomato.tv.util.IptvParser.parse(sb.toString())
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertEquals(20_000, channels.size)
+        val groups = com.cctomato.tv.util.IptvParser.group(channels)
+        assertEquals(50, groups.size)
+        assertTrue("解析 2 万频道耗时过长: ${elapsedMs}ms", elapsedMs < 3000)
+    }
+
+    @Test
+    fun epgParseLargeXmlOnlyChannels() {
+        // 大 EPG：大量 <programme> 不应拖慢 <channel> 台标解析
+        val sb = StringBuilder(2_000_000)
+        sb.append("<tv>\n")
+        for (i in 0 until 500) {
+            sb.append("<channel id=\"c$i\"><display-name>CCTV-$i</display-name><icon src=\"http://logo/$i.png\"/></channel>\n")
+        }
+        for (i in 0 until 20_000) {
+            sb.append("<programme channel=\"c${i % 500}\" start=\"20260101120000 +0800\" stop=\"20260101130000 +0800\"><title>节目 $i</title><desc>desc</desc></programme>\n")
+        }
+        sb.append("</tv>\n")
+        val index = com.cctomato.tv.util.EpgIndex()
+        val start = System.nanoTime()
+        com.cctomato.tv.util.EpgRepository.parse(sb.toString(), index)
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000
+        assertEquals(500, index.byId.size)
+        assertEquals("http://logo/7.png", index.iconFor("", "CCTV-7"))
+        // 重复查询命中缓存
+        assertEquals("http://logo/7.png", index.iconFor("", "CCTV-7 综合"))
+        assertTrue("解析大 EPG 耗时过长: ${elapsedMs}ms", elapsedMs < 2000)
+    }
+
+    @Test
+    fun epgSelfClosingChannelDoesNotStopParsing() {
+        val xml = """
+            <tv>
+              <channel id="empty"/>
+              <channel id="c1"><display-name>CCTV-1</display-name><icon src="http://logo/c1.png"/></channel>
+            </tv>
+        """.trimIndent()
+        val index = com.cctomato.tv.util.EpgIndex()
+        com.cctomato.tv.util.EpgRepository.parse(xml, index)
+        assertEquals("http://logo/c1.png", index.byId["c1"])
+    }
+
+    @Test
+    fun layoutTvDeviceFocus() {
+        // TV 设备（uiMode=television）无论宽度/强制开关都进入焦点导航
+        assertTrue(com.cctomato.tv.ui.Layout.focusDriven(com.cctomato.tv.ui.Breakpoint.SM, false, true))
+        assertFalse(com.cctomato.tv.ui.Layout.focusDriven(com.cctomato.tv.ui.Breakpoint.LG, false, false))
+        assertTrue(com.cctomato.tv.ui.Layout.isTelevision(android.content.res.Configuration.UI_MODE_TYPE_TELEVISION))
+        assertFalse(com.cctomato.tv.ui.Layout.isTelevision(android.content.res.Configuration.UI_MODE_TYPE_NORMAL))
+    }
 }

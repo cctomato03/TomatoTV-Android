@@ -3,6 +3,7 @@ package com.cctomato.tv.ui.browse
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -84,7 +86,11 @@ import com.cctomato.tv.ui.components.EmptyState
 import com.cctomato.tv.ui.components.LoadingState
 import com.cctomato.tv.ui.components.PageHeader
 import com.cctomato.tv.ui.components.RoundIconButton
+import com.cctomato.tv.ui.components.TvButton
+import com.cctomato.tv.ui.components.TvDropdownMenuItem
 import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
+import com.cctomato.tv.ui.components.tvRowFocus
 import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.PathGuard
 import com.cctomato.tv.util.ThumbnailService
@@ -138,6 +144,8 @@ fun BrowseScreen(
     val history = remember { ArrayDeque<Snapshot>() }
     val listState = rememberLazyGridState()
     val gridState = rememberLazyGridState()
+    val firstItemRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val backRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     val sorted = remember(entries, sortMode) { FileSorter.sort(entries, sortMode) }
     val lanes = Layout.listLanes(breakpoint)
@@ -187,6 +195,17 @@ fun BrowseScreen(
         }
         // 使用当前 path（从预览页返回时为 rememberSaveable 恢复的目录）
         load(path, showLoading = true)
+    }
+
+    // 列表加载完成后把焦点放到首个文件（从视频/图片页返回后遥控器能直接继续操作）；
+    // 加载中/空目录/错误态由 tvFocusGuard 兜底聚焦页头返回按钮，焦点永不丢失。
+    var wasLoading by remember { mutableStateOf(true) }
+    LaunchedEffect(loading, sorted.size, tvMode) {
+        if (wasLoading && !loading && tvMode && sorted.isNotEmpty()) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { firstItemRequester.requestFocus() }
+        }
+        wasLoading = loading
     }
 
     fun openDirectory(target: String) {
@@ -243,11 +262,19 @@ fun BrowseScreen(
         if (!goUp()) onBack()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = sortMenu,
+            contentKey = listOf(path, sorted.size, loading, error, viewMode),
+            requesters = arrayOf(firstItemRequester, backRequester)
+        )
+    ) {
         PageHeader(
             title = source?.name ?: "浏览",
             subtitle = path,
-            onBack = { if (!handleBack()) onBack() }
+            onBack = { if (!handleBack()) onBack() },
+            backFocusRequester = backRequester
         ) {
             RoundIconButton(
                 if (viewMode == ViewMode.LIST) Icons.Default.GridView else Icons.Default.ViewList,
@@ -263,7 +290,7 @@ fun BrowseScreen(
                 RoundIconButton(Icons.Default.Sort, "排序") { sortMenu = true }
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                     SortMode.all().forEach { mode ->
-                        DropdownMenuItem(
+                        TvDropdownMenuItem(
                             text = {
                                 Text(
                                     SortMode.label(mode),
@@ -290,11 +317,12 @@ fun BrowseScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             item {
+                val shape = RoundedCornerShape(8.dp)
                 Text(
                     source?.name ?: "/",
                     style = MaterialTheme.typography.labelLarge,
                     color = if (segments.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    modifier = Modifier.clip(shape).tvRowFocus(shape).clickable {
                         while (path != "/") goUp()
                     }.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
@@ -303,11 +331,12 @@ fun BrowseScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("/", color = MaterialTheme.colorScheme.outline)
                     val target = "/" + segments.take(i + 1).joinToString("/")
+                    val shape = RoundedCornerShape(8.dp)
                     Text(
                         seg,
                         style = MaterialTheme.typography.labelLarge,
                         color = if (i == segments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                        modifier = Modifier.clip(shape).tvRowFocus(shape).clickable {
                             if (target != path) {
                                 if (target == PathGuard.parent(path)) {
                                     goUp()
@@ -330,12 +359,14 @@ fun BrowseScreen(
             ) {
                 Text("${sorted.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
+                val sortShape = RoundedCornerShape(8.dp)
                 Text(
                     SortMode.label(sortMode),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier.clip(sortShape)
                         .background(MaterialTheme.colorScheme.primaryContainer)
+                        .tvRowFocus(sortShape)
                         .clickable { sortMenu = true }
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 )
@@ -359,9 +390,9 @@ fun BrowseScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 if (permissionRequired) {
-                    androidx.compose.material3.Button(onClick = { onEditSource(sourceId) }) { Text("重新选择目录") }
+                    TvButton(onClick = { onEditSource(sourceId) }) { Text("重新选择目录") }
                 } else {
-                    androidx.compose.material3.Button(onClick = { load(path, showLoading = true) }) { Text("重试") }
+                    TvButton(onClick = { load(path, showLoading = true) }) { Text("重试") }
                 }
             }
             sorted.isEmpty() -> EmptyState(
@@ -379,26 +410,34 @@ fun BrowseScreen(
                     LazyVerticalGrid(
                         state = listState,
                         columns = GridCells.Fixed(lanes),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().focusGroup(),
                         contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        gridItems(sorted, key = { _, e -> e.path }) { _, entry ->
-                            FileRow(entry, source, tvMode, onClick = { openEntry(entry) })
+                        gridItems(sorted, key = { _, e -> e.path }) { index, entry ->
+                            FileRow(
+                                entry, source, tvMode,
+                                modifier = if (index == 0) Modifier.focusRequester(firstItemRequester) else Modifier,
+                                onClick = { openEntry(entry) }
+                            )
                         }
                     }
                 } else {
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(gridCols),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().focusGroup(),
                         contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        gridItems(sorted, key = { _, e -> e.path }) { _, entry ->
-                            FileGridItem(entry, source, tvMode, onClick = { openEntry(entry) })
+                        gridItems(sorted, key = { _, e -> e.path }) { index, entry ->
+                            FileGridItem(
+                                entry, source, tvMode,
+                                modifier = if (index == 0) Modifier.focusRequester(firstItemRequester) else Modifier,
+                                onClick = { openEntry(entry) }
+                            )
                         }
                     }
                 }
@@ -419,10 +458,16 @@ private fun iconFor(entry: FileEntry): ImageVector = when {
 }
 
 @Composable
-private fun FileRow(entry: FileEntry, source: FileSource?, tvMode: Boolean, onClick: () -> Unit) {
+private fun FileRow(
+    entry: FileEntry,
+    source: FileSource?,
+    tvMode: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(14.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .focusRing(shape, tvMode, MaterialTheme.colorScheme.primary)
@@ -442,10 +487,16 @@ private fun FileRow(entry: FileEntry, source: FileSource?, tvMode: Boolean, onCl
 }
 
 @Composable
-private fun FileGridItem(entry: FileEntry, source: FileSource?, tvMode: Boolean, onClick: () -> Unit) {
+private fun FileGridItem(
+    entry: FileEntry,
+    source: FileSource?,
+    tvMode: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .focusRing(shape, tvMode, MaterialTheme.colorScheme.primary)
             .clickable(onClick = onClick)

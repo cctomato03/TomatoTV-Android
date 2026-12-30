@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Settings
@@ -20,6 +21,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -29,9 +31,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -43,6 +49,8 @@ import androidx.navigation.navArgument
 import com.cctomato.tv.app.AppContainer
 import com.cctomato.tv.model.PreviewKind
 import com.cctomato.tv.model.SourceType
+import com.cctomato.tv.ui.components.LocalTvFocus
+import com.cctomato.tv.ui.components.focusRing
 import com.cctomato.tv.ui.audio.AudioPlayerScreen
 import com.cctomato.tv.ui.browse.BrowseScreen
 import com.cctomato.tv.ui.home.HomeScreen
@@ -78,7 +86,7 @@ private val TABS = listOf(
  * - 二级页面通过 Navigation Compose 推入；视频/音频/图片为沉浸页，隐藏导航栏；
  * - 设置变化（强制大屏布局、默认模块）通过 SettingsStore.revision 实时生效。
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun AppShell() {
     val container = AppContainer.get()
@@ -92,7 +100,15 @@ fun AppShell() {
         Layout.ofWidth(screenWidthDp, settings.forceTvLayout)
     }
     val wide = Layout.isWide(bp)
-    val tvMode = Layout.focusDriven(bp, settings.forceTvLayout)
+    // TV 设备（uiMode=television）、强制大屏布局或键盘/遥控器输入模式都进入焦点导航模式；
+    // 手机上触屏操作时 inputMode 为 Touch，保持原有触屏交互。
+    val isTvDevice = remember(config.uiMode) { Layout.isTelevision(config.uiMode) }
+    val inputModeManager = LocalInputModeManager.current
+    val inputMode = inputModeManager.inputMode
+    val tvMode = isTvDevice || settings.forceTvLayout || inputMode == InputMode.Keyboard
+    LaunchedEffect(tvMode) {
+        if (tvMode) runCatching { inputModeManager.requestInputMode(InputMode.Keyboard) }
+    }
 
     // 启动默认模块
     val initialTab = when (settings.defaultTab) {
@@ -153,42 +169,53 @@ fun AppShell() {
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            if (!wide && !immersive && onPrimary) {
-                NavigationBar {
-                    TABS.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentTab == tab.index,
-                            onClick = { selectTab(tab.index) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
+    CompositionLocalProvider(LocalTvFocus provides tvMode) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (!wide && !immersive && onPrimary) {
+                    NavigationBar(modifier = Modifier.focusGroup()) {
+                        TABS.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentTab == tab.index,
+                                onClick = { selectTab(tab.index) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.focusRing(
+                                    RoundedCornerShape(16.dp),
+                                    tvMode,
+                                    MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
                     }
                 }
             }
-        }
-    ) { padding ->
-        Row(modifier = Modifier.fillMaxSize().padding(padding)) {
-            // 宽屏侧栏常驻（对齐鸿蒙：侧边导航进入二级页面也不隐藏），仅沉浸页隐藏
-            if (wide && !immersive) {
-                NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                    TABS.forEach { tab ->
-                        NavigationRailItem(
-                            selected = currentTab == tab.index,
-                            onClick = { selectTab(tab.index) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
+        ) { padding ->
+            Row(modifier = Modifier.fillMaxSize().padding(padding)) {
+                // 宽屏侧栏常驻（对齐鸿蒙：侧边导航进入二级页面也不隐藏），仅沉浸页隐藏
+                if (wide && !immersive) {
+                    NavigationRail(modifier = Modifier.fillMaxHeight().focusGroup()) {
+                        TABS.forEach { tab ->
+                            NavigationRailItem(
+                                selected = currentTab == tab.index,
+                                onClick = { selectTab(tab.index) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.focusRing(
+                                    RoundedCornerShape(16.dp),
+                                    tvMode,
+                                    MaterialTheme.colorScheme.primary
+                                )
+                            )
+                        }
                     }
                 }
-            }
-            NavHost(
-                navController = nav,
-                startDestination = startRoute,
-                modifier = Modifier.weight(1f).fillMaxHeight()
-            ) {
+                NavHost(
+                    navController = nav,
+                    startDestination = startRoute,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                ) {
                 composable(Routes.LIBRARY) {
                     HomeScreen(
                         onOpenBrowse = { sourceId, path -> nav.navigate(Routes.browse(sourceId, path)) },
@@ -389,6 +416,7 @@ fun AppShell() {
                 composable(Routes.CACHE) {
                     CacheScreen(onBack = { nav.popBackStack() })
                 }
+            }
             }
         }
     }

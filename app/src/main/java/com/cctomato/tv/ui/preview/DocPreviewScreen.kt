@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ import com.cctomato.tv.app.AppContainer
 import com.cctomato.tv.model.FileKinds
 import com.cctomato.tv.model.PreviewKind
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.pageRoot
 import com.cctomato.tv.util.FileOpener
 import com.cctomato.tv.util.Logger
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +71,8 @@ fun DocPreviewScreen(
     val container = AppContainer.get()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
+    val actionRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     val dir = when (kind) {
         PreviewKind.PDF -> "pdf"
         PreviewKind.DOCX -> "docx"
@@ -121,7 +125,13 @@ fun DocPreviewScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            contentKey = listOf(error, renderFailed, docBytes != null),
+            requesters = arrayOf(actionRequester)
+        )
+    ) {
         PageHeader(title = name, subtitle = "${kindLabel(kind)} · 文档预览", onBack = onBack)
         val err = error
         val failed = renderFailed
@@ -139,8 +149,11 @@ fun DocPreviewScreen(
                     modifier = Modifier.padding(8.dp)
                 )
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = { openExternal() }, modifier = Modifier.padding(8.dp)) { Text("用其他应用打开") }
-                OutlinedButton(onClick = { reloadTick++ }, modifier = Modifier.padding(8.dp)) { Text("重试应用内预览") }
+                com.cctomato.tv.ui.components.TvButton(
+                    onClick = { openExternal() },
+                    modifier = Modifier.padding(8.dp).focusRequester(actionRequester)
+                ) { Text("用其他应用打开") }
+                com.cctomato.tv.ui.components.TvOutlinedButton(onClick = { reloadTick++ }, modifier = Modifier.padding(8.dp)) { Text("重试应用内预览") }
             }
             return@Column
         }
@@ -253,7 +266,7 @@ fun DocPreviewScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(onClick = { openExternal() }) { Text("用其他应用打开") }
+            com.cctomato.tv.ui.components.TvOutlinedButton(onClick = { openExternal() }) { Text("用其他应用打开") }
         }
     }
 

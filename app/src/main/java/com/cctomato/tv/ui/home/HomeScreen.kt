@@ -9,6 +9,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -87,7 +89,14 @@ import com.cctomato.tv.ui.components.EmptyState
 import com.cctomato.tv.ui.components.PageHeader
 import com.cctomato.tv.ui.components.RoundIconButton
 import com.cctomato.tv.ui.components.Tag
+import com.cctomato.tv.ui.components.TvButton
+import com.cctomato.tv.ui.components.TvDropdownMenuItem
+import com.cctomato.tv.ui.components.TvIconButton
+import com.cctomato.tv.ui.components.TvTextButton
 import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
+import com.cctomato.tv.ui.components.tvFocusRing
+import com.cctomato.tv.ui.components.tvRowFocus
 import com.cctomato.tv.util.BusKeys
 import com.cctomato.tv.util.EventBus
 import com.cctomato.tv.util.Fmt
@@ -113,6 +122,9 @@ fun HomeScreen(
     var menuFor by remember { mutableStateOf<String?>(null) }
     val wide = Layout.isWide(breakpoint)
     val cardCols = Layout.cardColumns(breakpoint)
+    val firstCardRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val fabRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val emptyAddRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     fun reload() {
         sources = container.sources()
@@ -164,7 +176,14 @@ fun HomeScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = showHistory || pendingDelete != null || menuFor != null,
+            contentKey = listOf(sources.size, history.size, showHistory, pendingDelete != null),
+            requesters = arrayOf(firstCardRequester, emptyAddRequester, fabRequester)
+        )
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             PageHeader(title = "存储库") {
                 RoundIconButton(Icons.Default.History, "播放记录") { showHistory = true }
@@ -182,7 +201,10 @@ fun HomeScreen(
                     detail = "添加一个本地或网络存储，开始浏览你的媒体文件",
                     modifier = Modifier.weight(1f)
                 ) {
-                    androidx.compose.material3.Button(onClick = { onEditSource("", SourceType.WEBDAV, true) }) {
+                    com.cctomato.tv.ui.components.TvButton(
+                        onClick = { onEditSource("", SourceType.WEBDAV, true) },
+                        modifier = Modifier.focusRequester(emptyAddRequester)
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("添加存储")
@@ -192,14 +214,17 @@ fun HomeScreen(
                 val continueRecord = history.firstOrNull()
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (wide) cardCols else 1),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).focusGroup(),
                     contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (continueRecord != null) {
                         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-                            ContinueCard(continueRecord) {
+                            ContinueCard(
+                                continueRecord,
+                                modifier = Modifier.focusRequester(firstCardRequester)
+                            ) {
                                 onOpenVideo(MediaParams(continueRecord.sourceId, continueRecord.path, continueRecord.title, PreviewKind.VIDEO, 0))
                             }
                         }
@@ -208,7 +233,7 @@ fun HomeScreen(
                         SourceCard(
                             source = source,
                             tvMode = tvMode,
-                            autoFocus = tvMode && index == 0,
+                            focusRequester = if (index == 0 && continueRecord == null) firstCardRequester else null,
                             onClick = { onOpenBrowse(source.id, "/") },
                             onEdit = { onEditSource(source.id, source.type, false) },
                             onDuplicate = { container.sourceStore.duplicate(source); reload() },
@@ -228,7 +253,9 @@ fun HomeScreen(
             onClick = { onEditSource("", SourceType.WEBDAV, true) },
             modifier = Modifier
                 .align(if (alignLeft) Alignment.BottomStart else Alignment.BottomEnd)
-                .padding(20.dp),
+                .padding(20.dp)
+                .focusRequester(fabRequester)
+                .tvFocusRing(RoundedCornerShape(16.dp)),
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = Color.White
         ) {
@@ -240,15 +267,23 @@ fun HomeScreen(
 
     if (showHistory) {
         ModalBottomSheet(onDismissRequest = { showHistory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            val firstHistoryRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+            androidx.compose.runtime.LaunchedEffect(showHistory, history.size) {
+                if (tvMode && history.isNotEmpty()) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    runCatching { firstHistoryRequester.requestFocus() }
+                }
+            }
             Column(modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("播放记录", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     if (history.isNotEmpty()) {
-                        TextButton(onClick = {
+                        TvTextButton(onClick = {
                             container.playHistoryStore.clear(PlayHistoryScope.STORAGE)
                             reload()
                         }) { Text("清空") }
                     }
+                    TvTextButton(onClick = { showHistory = false }) { Text("关闭") }
                 }
                 if (history.isEmpty()) {
                     Text("暂无播放记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
@@ -257,12 +292,17 @@ fun HomeScreen(
                         modifier = Modifier.height(420.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(history, key = { it.key }) { record ->
+                        itemsIndexed(history, key = { _, record -> record.key }) { index, record ->
+                            val rowShape = RoundedCornerShape(10.dp)
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    showHistory = false
-                                    onOpenVideo(MediaParams(record.sourceId, record.path, record.title, PreviewKind.VIDEO, 0))
-                                }.padding(vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (index == 0) Modifier.focusRequester(firstHistoryRequester) else Modifier)
+                                    .tvRowFocus(rowShape)
+                                    .clickable {
+                                        showHistory = false
+                                        onOpenVideo(MediaParams(record.sourceId, record.path, record.title, PreviewKind.VIDEO, 0))
+                                    }.padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Default.PlayCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -271,7 +311,7 @@ fun HomeScreen(
                                     Text(record.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                                     Text(Fmt.dateTime(record.playedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                IconButton(onClick = {
+                                TvIconButton(onClick = {
                                     container.playHistoryStore.remove(PlayHistoryScope.STORAGE, record.key)
                                     reload()
                                 }) {
@@ -291,7 +331,7 @@ fun HomeScreen(
             title = { Text("删除存储") },
             text = { Text("确定删除「${source.name}」？该操作不会删除远端文件。") },
             confirmButton = {
-                TextButton(onClick = {
+                TvTextButton(onClick = {
                     pendingDelete = null
                     scope.launch {
                         container.sourceStore.remove(source.id)
@@ -300,18 +340,23 @@ fun HomeScreen(
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.primary) }
             },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
+            dismissButton = { TvTextButton(onClick = { pendingDelete = null }) { Text("取消") } }
         )
     }
 }
 
 @Composable
-private fun ContinueCard(record: PlayHistoryRecord, onClick: () -> Unit) {
+private fun ContinueCard(
+    record: PlayHistoryRecord,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(20.dp)
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth()
+        shape = shape,
+        modifier = modifier.fillMaxWidth().tvFocusRing(shape)
     ) {
         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.PlayCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
@@ -330,7 +375,7 @@ private fun ContinueCard(record: PlayHistoryRecord, onClick: () -> Unit) {
 private fun SourceCard(
     source: FileSource,
     tvMode: Boolean,
-    autoFocus: Boolean = false,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
     onClick: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -346,9 +391,14 @@ private fun SourceCard(
         SourceType.FTP -> Icons.Default.Storage
     }
     val shape = RoundedCornerShape(20.dp)
-    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(autoFocus) {
-        if (autoFocus) runCatching { focusRequester.requestFocus() }
+    val menuRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    var wasMenuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuOpen) {
+        // 菜单从打开变为关闭时把焦点还给卡片；首次组合（menuOpen=false）不能抢焦点
+        if (wasMenuOpen && !menuOpen && tvMode) {
+            runCatching { menuRequester.requestFocus() }
+        }
+        wasMenuOpen = menuOpen
     }
     Card(
         shape = shape,
@@ -356,7 +406,7 @@ private fun SourceCard(
         modifier = Modifier
             .fillMaxWidth()
             .focusRing(shape, tvMode, MaterialTheme.colorScheme.primary)
-            .then(if (tvMode) Modifier.focusRequester(focusRequester) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onMenu)
     ) {
         Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -387,12 +437,15 @@ private fun SourceCard(
                 )
             }
             Box {
-                IconButton(onClick = onMenu) { Icon(Icons.Default.MoreVert, contentDescription = "更多操作") }
+                TvIconButton(
+                    onClick = onMenu,
+                    modifier = Modifier.focusRequester(menuRequester)
+                ) { Icon(Icons.Default.MoreVert, contentDescription = "更多操作") }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
-                    DropdownMenuItem(text = { Text("编辑") }, onClick = { onDismissMenu(); onEdit() })
-                    DropdownMenuItem(text = { Text("复制") }, onClick = { onDismissMenu(); onDuplicate() })
+                    TvDropdownMenuItem(text = { Text("编辑") }, onClick = { onDismissMenu(); onEdit() })
+                    TvDropdownMenuItem(text = { Text("复制") }, onClick = { onDismissMenu(); onDuplicate() })
                     if (!source.builtIn) {
-                        DropdownMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.primary) }, onClick = { onDismissMenu(); onDelete() })
+                        TvDropdownMenuItem(text = { Text("删除", color = MaterialTheme.colorScheme.primary) }, onClick = { onDismissMenu(); onDelete() })
                     }
                 }
             }

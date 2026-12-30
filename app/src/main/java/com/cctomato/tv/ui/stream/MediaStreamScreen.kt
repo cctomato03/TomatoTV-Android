@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +56,8 @@ import com.cctomato.tv.ui.components.EmptyState
 import com.cctomato.tv.ui.Breakpoint
 import com.cctomato.tv.ui.Layout
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
 import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.IptvParser
 import com.cctomato.tv.util.QrCode
@@ -73,6 +76,8 @@ fun MediaStreamScreen(
     val container = AppContainer.get()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
+    val playButtonRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var url by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(container.streamHistoryStore.list()) }
     var pairingVisible by remember { mutableStateOf(false) }
@@ -145,7 +150,14 @@ fun MediaStreamScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = pairingVisible,
+            contentKey = listOf(history.size, pairingVisible),
+            requesters = arrayOf(playButtonRequester)
+        ).verticalScroll(rememberScrollState())
+    ) {
         PageHeader(title = "流媒体")
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
@@ -156,12 +168,12 @@ fun MediaStreamScreen(
                 leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().focusRing(RoundedCornerShape(14.dp), tvMode, MaterialTheme.colorScheme.primary)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
+                com.cctomato.tv.ui.components.TvOutlinedButton(
                     onClick = { play(url, true) },
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).focusRequester(playButtonRequester),
                     shape = RoundedCornerShape(24.dp)
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
@@ -169,7 +181,7 @@ fun MediaStreamScreen(
                     Text("打开播放")
                 }
                 if (Layout.isWide(breakpoint)) {
-                    OutlinedButton(
+                    com.cctomato.tv.ui.components.TvOutlinedButton(
                         onClick = { openPairing() },
                         modifier = Modifier.weight(1f).height(48.dp),
                         shape = RoundedCornerShape(24.dp)
@@ -183,7 +195,7 @@ fun MediaStreamScreen(
             // 协议快捷 chip：点击改写地址前缀（对齐鸿蒙 MediaStreamPage.applyProtocol）
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("HTTP", "RTSP", "RTMP", "UDP").forEach { protocol ->
-                    OutlinedButton(
+                    com.cctomato.tv.ui.components.TvOutlinedButton(
                         onClick = { url = applyProtocol(url, protocol) },
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -203,7 +215,7 @@ fun MediaStreamScreen(
                         onClick = { url = link.url },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().focusRing(RoundedCornerShape(16.dp), tvMode, MaterialTheme.colorScheme.primary)
                     ) {
                         Row(modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -213,7 +225,7 @@ fun MediaStreamScreen(
                                 Text(link.url, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(Fmt.dateTime(link.at), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            IconButton(onClick = {
+                            com.cctomato.tv.ui.components.TvIconButton(onClick = {
                                 container.streamHistoryStore.remove(link.url)
                                 history = container.streamHistoryStore.list()
                             }) { Icon(Icons.Default.Delete, contentDescription = "删除链接") }

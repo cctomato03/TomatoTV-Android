@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,6 +67,8 @@ import com.cctomato.tv.server.PairingServer
 import com.cctomato.tv.ui.Breakpoint
 import com.cctomato.tv.ui.Layout
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
 import com.cctomato.tv.util.QrCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -265,7 +269,16 @@ fun SourceEditScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
+    val firstChipRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = pairingVisible || confirmDelete,
+            contentKey = listOf(type, pairingVisible, confirmDelete),
+            requesters = arrayOf(firstChipRequester)
+        )
+    ) {
         PageHeader(title = if (isNew) "添加存储" else "编辑存储", onBack = onBack)
         Column(
             modifier = Modifier
@@ -276,8 +289,8 @@ fun SourceEditScreen(
         ) {
             Text("类型", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SourceFactory.allTypes().forEach { item ->
-                    FilterChip(
+                SourceFactory.allTypes().forEachIndexed { index, item ->
+                    com.cctomato.tv.ui.components.TvFilterChip(
                         selected = type == item,
                         onClick = {
                             type = item
@@ -286,7 +299,8 @@ fun SourceEditScreen(
                                 portText = if (p > 0) p.toString() else ""
                             }
                         },
-                        label = { Text(SourceFactory.typeLabel(item)) }
+                        label = { Text(SourceFactory.typeLabel(item)) },
+                        modifier = if (index == 0) Modifier.focusRequester(firstChipRequester) else Modifier
                     )
                 }
             }
@@ -300,7 +314,7 @@ fun SourceEditScreen(
                     FormField("端口", SourceFactory.defaultPort(type).toString(), portText, { portText = it.filter { c -> c.isDigit() } }, "", KeyboardType.Number)
                 }
                 SourceType.LOCAL -> {
-                    OutlinedButton(
+                    com.cctomato.tv.ui.components.TvOutlinedButton(
                         onClick = { dirPicker.launch(null) },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(14.dp)
@@ -337,12 +351,16 @@ fun SourceEditScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = secure, onCheckedChange = { on ->
-                        secure = on
-                        val current = portText.toIntOrNull()
-                        if (on && (current == 21 || current == null)) portText = "990"
-                        else if (!on && current == 990) portText = "21"
-                    })
+                    Switch(
+                        checked = secure,
+                        onCheckedChange = { on ->
+                            secure = on
+                            val current = portText.toIntOrNull()
+                            if (on && (current == 21 || current == null)) portText = "990"
+                            else if (!on && current == 990) portText = "21"
+                        },
+                        modifier = Modifier.focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
+                    )
                 }
             }
 
@@ -364,12 +382,16 @@ fun SourceEditScreen(
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusRing(
+                        RoundedCornerShape(14.dp),
+                        tvMode,
+                        MaterialTheme.colorScheme.primary
+                    )
                 )
             }
 
             if (Layout.isWide(breakpoint) && isNew) {
-                OutlinedButton(
+                com.cctomato.tv.ui.components.TvOutlinedButton(
                     onClick = { startPairing() },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(24.dp)
@@ -382,13 +404,13 @@ fun SourceEditScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
+                com.cctomato.tv.ui.components.TvOutlinedButton(
                     onClick = { testConnection() },
                     enabled = !testing,
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(24.dp)
                 ) { Text(if (testing) "测试中…" else "测试连接") }
-                Button(
+                com.cctomato.tv.ui.components.TvButton(
                     onClick = { save() },
                     enabled = !saving,
                     modifier = Modifier.weight(1f).height(48.dp),
@@ -397,11 +419,10 @@ fun SourceEditScreen(
             }
 
             if (!isNew) {
-                TextButton(
+                com.cctomato.tv.ui.components.TvTextButton(
                     onClick = { confirmDelete = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
-                ) { Text("删除此存储") }
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("删除此存储", color = MaterialTheme.colorScheme.primary) }
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -413,7 +434,7 @@ fun SourceEditScreen(
             title = { Text("删除存储") },
             text = { Text("确定删除「${existing.name}」？该操作不会删除远端文件。") },
             confirmButton = {
-                TextButton(onClick = {
+                com.cctomato.tv.ui.components.TvTextButton(onClick = {
                     confirmDelete = false
                     scope.launch {
                         container.sourceStore.remove(existing.id)
@@ -422,7 +443,7 @@ fun SourceEditScreen(
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.primary) }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } }
+            dismissButton = { com.cctomato.tv.ui.components.TvTextButton(onClick = { confirmDelete = false }) { Text("取消") } }
         )
     }
 
@@ -455,6 +476,7 @@ fun SourceEditScreen(
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                com.cctomato.tv.ui.components.TvOutlinedButton(onClick = { stopPairing() }) { Text("关闭") }
             }
         }
     }
@@ -479,7 +501,11 @@ private fun FormField(
             isError = error.isNotEmpty(),
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().focusRing(
+                RoundedCornerShape(14.dp),
+                com.cctomato.tv.ui.components.LocalTvFocus.current,
+                MaterialTheme.colorScheme.primary
+            )
         )
         if (error.isNotEmpty()) FieldError(error)
     }

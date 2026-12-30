@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -72,6 +73,7 @@ import com.cctomato.tv.model.FileKinds
 import com.cctomato.tv.model.FileSorter
 import com.cctomato.tv.model.PreviewKind
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.focusRing
 import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.ImageDecoder
 import com.cctomato.tv.util.ImageMemoryCache
@@ -113,7 +115,11 @@ fun ImageViewerScreen(
     val container = AppContainer.get()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
     val source = remember(sourceId) { container.findSource(sourceId) }
+    val rootRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val backRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val linkRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var paths by remember { mutableStateOf(listOf(initialPath)) }
     var names by remember { mutableStateOf(mapOf(initialPath to name)) }
     var sizes by remember { mutableStateOf(mapOf(initialPath to size)) }
@@ -241,11 +247,20 @@ fun ImageViewerScreen(
         Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
     }
 
+    androidx.activity.compose.BackHandler { onBack() }
+    LaunchedEffect(Unit) {
+        if (tvMode) runCatching { rootRequester.requestFocus() }
+    }
+    // 信息弹层关闭后把焦点还给根节点，避免遥控器失去焦点
+    LaunchedEffect(showInfo) {
+        if (!showInfo && tvMode) runCatching { rootRequester.requestFocus() }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusable()
+            .focusRequester(rootRequester)
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
@@ -255,6 +270,14 @@ fun ImageViewerScreen(
                     }
                     Key.DirectionRight -> {
                         if (index < paths.size - 1) index += 1
+                        true
+                    }
+                    Key.DirectionUp -> {
+                        runCatching { backRequester.requestFocus() }
+                        true
+                    }
+                    Key.DirectionDown -> {
+                        runCatching { linkRequester.requestFocus() }
                         true
                     }
                     Key.DirectionCenter, Key.Enter -> {
@@ -269,6 +292,7 @@ fun ImageViewerScreen(
                     else -> false
                 }
             }
+            .focusable()
     ) {
         HorizontalPager(
             state = pagerState,
@@ -350,7 +374,13 @@ fun ImageViewerScreen(
             modifier = Modifier.fillMaxWidth().padding(8.dp).align(Alignment.TopCenter),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.background(Color(0x66000000), CircleShape)) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .background(Color(0x66000000), CircleShape)
+                    .focusRequester(backRequester)
+                    .focusRing(CircleShape, tvMode, Color.White)
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
             }
             Spacer(Modifier.width(8.dp))
@@ -359,7 +389,12 @@ fun ImageViewerScreen(
                 Text("${index + 1} / ${paths.size}", color = Color.White, fontSize = 13.sp)
                 Spacer(Modifier.width(8.dp))
             }
-            IconButton(onClick = { showInfo = true }, modifier = Modifier.background(Color(0x66000000), CircleShape)) {
+            IconButton(
+                onClick = { showInfo = true },
+                modifier = Modifier
+                    .background(Color(0x66000000), CircleShape)
+                    .focusRing(CircleShape, tvMode, Color.White)
+            ) {
                 Icon(Icons.Default.Info, contentDescription = "图片信息", tint = Color.White)
             }
         }
@@ -367,7 +402,13 @@ fun ImageViewerScreen(
         // 右下角常显「链接」按钮：复制作者链接到剪贴板（对齐鸿蒙 ImageViewerPage.copyLink）
         IconButton(
             onClick = { copyLink() },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp).size(52.dp).background(Color(0x88000000), CircleShape)
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp)
+                .size(52.dp)
+                .background(Color(0x88000000), CircleShape)
+                .focusRequester(linkRequester)
+                .focusRing(CircleShape, tvMode, Color.White)
         ) {
             Icon(Icons.Default.Link, contentDescription = "复制图片链接", tint = Color.White)
         }
@@ -396,7 +437,7 @@ fun ImageViewerScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    androidx.compose.material3.Button(
+                    com.cctomato.tv.ui.components.TvButton(
                         onClick = { copyLink() },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth()

@@ -45,6 +45,16 @@ object Layout {
 
     fun isWide(bp: Breakpoint): Boolean = bp == Breakpoint.LG || bp == Breakpoint.TV
 
-    /** 智慧屏/大屏焦点导航 */
-    fun focusDriven(bp: Breakpoint, forceTv: Boolean): Boolean = forceTv || bp == Breakpoint.TV
+    /** 是否运行在 Android TV / 智慧屏（Configuration.UI_MODE_TYPE_TELEVISION） */
+    fun isTelevision(uiMode: Int): Boolean =
+        (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK) ==
+            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+
+    /**
+     * 遥控器/焦点导航模式：
+     * - TV 设备（uiMode=television）无论宽度/设置如何都开启；
+     * - 强制大屏布局或宽度达到 TV 断点开启。
+     */
+    fun focusDriven(bp: Breakpoint, forceTv: Boolean, isTvDevice: Boolean = false): Boolean =
+        isTvDevice || forceTv || bp == Breakpoint.TV
 }

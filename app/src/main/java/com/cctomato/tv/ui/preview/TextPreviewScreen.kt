@@ -1,5 +1,7 @@
 package com.cctomato.tv.ui.preview
 
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,8 +20,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,9 +36,11 @@ import com.cctomato.tv.app.AppContainer
 import com.cctomato.tv.ui.components.EmptyState
 import com.cctomato.tv.ui.components.LoadingState
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.pageRoot
 import com.cctomato.tv.util.Encoding
 import com.cctomato.tv.util.Fmt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 文本预览上限（对齐鸿蒙 TextPreviewPage：4MB / 4000 行） */
@@ -46,6 +57,9 @@ fun TextPreviewScreen(
     onBack: () -> Unit
 ) {
     val container = AppContainer.get()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
+    val scrollState = rememberScrollState()
+    val contentRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var loading by remember { mutableStateOf(true) }
     var text by remember { mutableStateOf("") }
     var encoding by remember { mutableStateOf("") }
@@ -77,7 +91,14 @@ fun TextPreviewScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val scope = rememberCoroutineScope()
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            contentKey = listOf(loading, text.length, error),
+            requesters = arrayOf(contentRequester)
+        )
+    ) {
         PageHeader(title = "文本预览", subtitle = name, onBack = onBack)
         when {
             loading -> LoadingState("正在读取文件…")
@@ -109,7 +130,30 @@ fun TextPreviewScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,
-                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(contentRequester)
+                            .onKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                when (event.key) {
+                                    Key.DirectionDown -> {
+                                        scope.launch { scrollState.animateScrollBy(160f) }; true
+                                    }
+                                    Key.DirectionUp -> {
+                                        scope.launch { scrollState.animateScrollBy(-160f) }; true
+                                    }
+                                    Key.PageDown -> {
+                                        scope.launch { scrollState.animateScrollBy(800f) }; true
+                                    }
+                                    Key.PageUp -> {
+                                        scope.launch { scrollState.animateScrollBy(-800f) }; true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }
             }

@@ -15,9 +15,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -66,8 +69,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -97,15 +103,32 @@ import com.cctomato.tv.model.SubtitleKind
 import com.cctomato.tv.model.SubtitleOrigin
 import com.cctomato.tv.model.TrackOption
 import com.cctomato.tv.ui.MediaParams
+import com.cctomato.tv.ui.components.LocalTvFocus
+import com.cctomato.tv.ui.components.TvDropdownMenuItem
 import com.cctomato.tv.util.ByteReader
 import com.cctomato.tv.util.Fmt
-import com.cctomato.tv.util.IptvParser
 import com.cctomato.tv.util.MpegTsDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/** 视频页遥控器焦点区域：播放器画面 / 控制栏 / IPTV 节目单 / 错误态按钮 */
+private enum class PlayerFocusArea { PLAYER, CONTROLS, GUIDE, ERROR }
+
+/** 控制栏可聚焦动作（按遥控器左右键在列表内移动） */
+private data class PlayerAction(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val enabled: Boolean = true,
+    val onSelect: () -> Unit
+)
+
+/** 手动焦点环（视频页由根节点统一持有焦点，子控件按索引绘制高亮） */
+private fun Modifier.manualFocus(active: Boolean, shape: androidx.compose.ui.graphics.Shape = CircleShape): Modifier =
+    if (active) this.border(3.dp, Color.White, shape) else this
 
 /**
  * 视频播放页（mpv 核心，对齐鸿蒙 VideoPlayerPage 的交互与功能）：
@@ -114,6 +137,11 @@ import java.io.File
  * - 倍速 / 音轨 / 字幕（内嵌 + 外挂 + 选择本地字幕）/ 默认字幕策略
  * - IPTV 模式：分类 + 频道两层节目单，遥控器上/下选台、左/右切列、确认换台
  * - hideToolbar（IPTV 隐藏底栏与顶栏，返回入口在节目单内）
+ *
+ * 遥控器（TV）焦点策略：
+ * 页面根 Box 是唯一的焦点目标，永远持有焦点（不会因为控制栏自动隐藏、切菜单、返回后而丢失）。
+ * 方向键/确认键由根节点统一处理，焦点区域与选中项通过 [PlayerFocusArea] / [controlIndex] 记录，
+ * 并在对应按钮上绘制高亮边框——不依赖 Compose 几何焦点搜索（根节点铺满全屏时几何搜索无法进入内部按钮）。
  */
 @Composable
 fun VideoPlayerScreen(
@@ -127,6 +155,7 @@ fun VideoPlayerScreen(
     val state by MpvEngine.state.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val tvMode = LocalTvFocus.current
 
     var title by remember { mutableStateOf(params.name) }
     var sourceName by remember { mutableStateOf("") }
@@ -153,8 +182,9 @@ fun VideoPlayerScreen(
     var gestureHint by remember { mutableStateOf("") }
     var subtitleTouched by remember { mutableStateOf(false) }
 
-    // IPTV 节目单（分类 + 频道）
-    var iptvGroups by remember { mutableStateOf(listOf<Pair<String, List<IptvChannel>>>()) }
+    // IPTV 节目单（分类 + 频道）：数据来自 IptvStore（后台加载/分组），不再在主线程解析
+    val iptvState by container.iptvStore.state.collectAsState()
+    val iptvGroups = iptvState.groups
     var iptvGroupIndex by remember { mutableIntStateOf(0) }
     var iptvChannelIndex by remember { mutableIntStateOf(0) }
     var iptvFocusArea by remember { mutableStateOf("channel") }
@@ -162,10 +192,21 @@ fun VideoPlayerScreen(
     val groupListState = rememberLazyListState()
     val channelListState = rememberLazyListState()
 
+    // 遥控器焦点状态
+    var focusArea by remember { mutableStateOf(PlayerFocusArea.PLAYER) }
+    var controlIndex by remember { mutableIntStateOf(0) }
+    var errorFocusIndex by remember { mutableIntStateOf(0) }
+    val rootFocusRequester = remember { FocusRequester() }
+
+    val safeGroupIndex = iptvGroupIndex.coerceIn(0, (iptvGroups.size - 1).coerceAtLeast(0))
+    val currentIptvChannels: List<IptvChannel> = iptvGroups.getOrNull(safeGroupIndex)?.second ?: emptyList()
+    val safeChannelIndex = iptvChannelIndex.coerceIn(0, (currentIptvChannels.size - 1).coerceAtLeast(0))
+
     val durationMs = if (state.durationMs > 0) state.durationMs else pcrDuration
     val positionMs = if (dragPosition >= 0f) (dragPosition * durationMs).toLong() else state.positionMs
-    val iptvPanelShown = params.iptv && controlsVisible
-    val currentIptvChannels: List<IptvChannel> = iptvGroups.getOrNull(iptvGroupIndex)?.second ?: emptyList()
+    val iptvPanelShown = params.iptv && controlsVisible && iptvGroups.isNotEmpty()
+    val anyMenuOpen = speedMenu || audioMenu || subMenu || playlistMenu
+    val errorShown = errorText != null && !state.loaded
 
     // 进入页面：沉浸、横屏（手机）
     var brightnessChanged by remember { mutableStateOf(false) }
@@ -293,26 +334,33 @@ fun VideoPlayerScreen(
         }
     }
 
+    /** IPTV 首次定位当前频道并起播（只执行一次：iptvCurrentUrl 为空时） */
+    fun openIptvInitial() {
+        if (!params.iptv || iptvCurrentUrl.isNotEmpty()) return
+        val groups = iptvGroups
+        if (groups.isEmpty()) return
+        val channels = iptvState.channels
+        val current = channels.firstOrNull { it.url == params.streamUrl } ?: channels.firstOrNull() ?: return
+        val g = groups.indexOfFirst { group -> group.second.any { it.url == current.url } }.coerceAtLeast(0)
+        iptvGroupIndex = g
+        iptvChannelIndex = groups[g].second.indexOfFirst { it.url == current.url }.coerceAtLeast(0)
+        iptvCurrentUrl = current.url
+        streamUrl = current.url
+        title = current.name
+        MpvEngine.open(current.url)
+        started = true
+    }
+
     // 首次进入：加载播放列表并打开
     LaunchedEffect(params.sourceId, params.path, params.streamUrl, params.iptv) {
         // 视频与音频共用 mpv 实例：进入视频页先停止音频后台播放并释放引擎
         com.cctomato.tv.playback.AudioSession.stop(context)
         MpvEngine.ensureCreated(context, audioOnly = false)
         if (params.iptv) {
-            // IPTV 模式：频道来自 IptvStore，按分类分组
-            val channels = container.iptvStore.list()
-            iptvGroups = IptvParser.group(channels)
-            val idx = channels.indexOfFirst { it.url == params.streamUrl }
-            val current = if (idx >= 0) channels[idx] else channels.firstOrNull()
-            if (current != null) {
-                val g = iptvGroups.indexOfFirst { it.second.any { c -> c.url == current.url } }
-                iptvGroupIndex = if (g >= 0) g else 0
-                iptvChannelIndex = iptvGroups.getOrNull(iptvGroupIndex)?.second?.indexOfFirst { it.url == current.url }?.coerceAtLeast(0) ?: 0
-                iptvCurrentUrl = current.url
-                streamUrl = current.url
-                title = current.name
-                MpvEngine.open(current.url)
-                started = true
+            // IPTV 模式：频道/分组来自 IptvStore（磁盘缓存懒加载 + 后台解析），打开动作在下方状态就绪后执行
+            container.iptvStore.ensureLoaded()
+            if (iptvGroups.isNotEmpty()) {
+                openIptvInitial()
             }
         } else if (params.streamUrl.isNotEmpty()) {
             title = params.name.ifEmpty { "流媒体" }
@@ -337,6 +385,14 @@ fun VideoPlayerScreen(
                 errorText = e.message?.takeIf { it.isNotBlank() } ?: "无法打开该媒体"
                 preparing = false
             }
+        }
+    }
+
+    /** IPTV 首次定位当前频道并起播（只执行一次：iptvCurrentUrl 为空时） */
+    // IptvStore 缓存/分组就绪后补做首次起播（进入页面时可能还在读磁盘）
+    LaunchedEffect(params.iptv, iptvState.loaded, iptvState.groups) {
+        if (params.iptv && iptvCurrentUrl.isEmpty() && iptvGroups.isNotEmpty()) {
+            openIptvInitial()
         }
     }
 
@@ -399,12 +455,45 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 控制栏 4 秒淡出
-    LaunchedEffect(controlsVisible, state.playing) {
-        if (controlsVisible) {
+    // 控制栏 4 秒淡出：只在焦点停在播放器画面且没有菜单打开时隐藏；
+    // 用户正在控制栏/节目单内操作时保持显示，避免“焦点所在按钮被移除”导致焦点丢失。
+    LaunchedEffect(controlsVisible, state.playing, focusArea, anyMenuOpen) {
+        if (controlsVisible && state.playing && focusArea == PlayerFocusArea.PLAYER && !anyMenuOpen) {
             delay(4000)
-            if (state.playing) controlsVisible = false
+            if (focusArea == PlayerFocusArea.PLAYER && !anyMenuOpen) {
+                controlsVisible = false
+            }
         }
+    }
+
+    // 控制栏隐藏时焦点回到播放器画面
+    LaunchedEffect(controlsVisible) {
+        if (!controlsVisible) focusArea = PlayerFocusArea.PLAYER
+    }
+
+    // 错误态出现时把焦点切到错误按钮
+    LaunchedEffect(errorShown) {
+        if (errorShown) {
+            focusArea = PlayerFocusArea.ERROR
+            errorFocusIndex = 0
+        } else if (focusArea == PlayerFocusArea.ERROR) {
+            focusArea = PlayerFocusArea.PLAYER
+        }
+    }
+
+    // 任何菜单关闭后把焦点还给根节点（Popup 关闭后窗口焦点可能短暂丢失）
+    LaunchedEffect(speedMenu, audioMenu, subMenu, playlistMenu) {
+        if (!anyMenuOpen && tvMode) {
+            runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
+
+    // IPTV 节目单：选中分类/频道始终滚动到可视区域，遥控器上下移动时用户能看到当前项
+    LaunchedEffect(safeGroupIndex, iptvGroups.size) {
+        if (iptvGroups.isNotEmpty()) runCatching { groupListState.animateScrollToItem(safeGroupIndex) }
+    }
+    LaunchedEffect(safeChannelIndex, safeGroupIndex, currentIptvChannels.size) {
+        if (currentIptvChannels.isNotEmpty()) runCatching { channelListState.animateScrollToItem(safeChannelIndex) }
     }
 
     // 本地字幕选择
@@ -476,7 +565,7 @@ fun VideoPlayerScreen(
         if (iptvGroups.isEmpty()) return
         val channels = currentIptvChannels
         if (channels.isEmpty()) return
-        val next = ((iptvChannelIndex + delta) % channels.size + channels.size) % channels.size
+        val next = ((safeChannelIndex + delta) % channels.size + channels.size) % channels.size
         iptvChannelIndex = next
         playIptvChannel(channels[next])
     }
@@ -484,12 +573,14 @@ fun VideoPlayerScreen(
     fun moveIptvSelection(delta: Int) {
         if (iptvFocusArea == "group") {
             if (iptvGroups.isEmpty()) return
-            iptvGroupIndex = ((iptvGroupIndex + delta) % iptvGroups.size + iptvGroups.size) % iptvGroups.size
+            val next = ((safeGroupIndex + delta) % iptvGroups.size + iptvGroups.size) % iptvGroups.size
+            iptvGroupIndex = next
             iptvChannelIndex = 0
         } else {
             val channels = currentIptvChannels
             if (channels.isEmpty()) return
-            iptvChannelIndex = ((iptvChannelIndex + delta) % channels.size + channels.size) % channels.size
+            val next = ((safeChannelIndex + delta) % channels.size + channels.size) % channels.size
+            iptvChannelIndex = next
         }
     }
 
@@ -499,69 +590,191 @@ fun VideoPlayerScreen(
             iptvFocusArea = "channel"
             return
         }
-        val channel = currentIptvChannels.getOrNull(iptvChannelIndex) ?: return
+        val channel = currentIptvChannels.getOrNull(safeChannelIndex) ?: return
         playIptvChannel(channel)
     }
 
-    BackHandler {
-        onBack()
+    /** 控制栏动作列表：按遥控器左右键依次移动，确认键执行当前动作 */
+    val actions: List<PlayerAction> = buildList {
+        if (!params.iptv) {
+            add(PlayerAction("back", "返回", Icons.AutoMirrored.Filled.ArrowBack) { onBack() })
+        }
+        if (params.iptv && currentIptvChannels.isNotEmpty()) {
+            add(PlayerAction("prev", "上一台", Icons.Default.Replay10) { switchIptv(-1); controlsVisible = true })
+        } else {
+            add(PlayerAction("rew", "快退 10 秒", Icons.Default.Replay10) { MpvEngine.seekBy(-10_000); controlsVisible = true })
+        }
+        add(PlayerAction("play", if (state.playing) "暂停" else "播放", if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow) { togglePlay() })
+        if (params.iptv && currentIptvChannels.isNotEmpty()) {
+            add(PlayerAction("next", "下一台", Icons.Default.Forward10) { switchIptv(1); controlsVisible = true })
+        } else {
+            add(PlayerAction("ff", "快进 10 秒", Icons.Default.Forward10) { MpvEngine.seekBy(10_000); controlsVisible = true })
+        }
+        add(PlayerAction("speed", "倍速", Icons.Default.Speed) { speedMenu = true })
+        add(PlayerAction("audio", "音轨", Icons.Default.Audiotrack, enabled = state.audioTracks.isNotEmpty()) { audioMenu = true })
+        add(PlayerAction("sub", "字幕", Icons.Default.Subtitles) { subMenu = true })
+        if (!params.iptv && params.streamUrl.isEmpty() && playlist.isNotEmpty()) {
+            add(PlayerAction("playlist", "播放列表", Icons.Default.PlaylistPlay) { playlistMenu = true })
+        }
+    }
+    fun actionFocused(id: String): Boolean =
+        tvMode && focusArea == PlayerFocusArea.CONTROLS && actions.getOrNull(controlIndex)?.id == id
+
+    fun enterControls() {
+        if (actions.isEmpty()) return
+        controlsVisible = true
+        focusArea = PlayerFocusArea.CONTROLS
+        // 从画面进入控制栏时默认落在播放/暂停按钮上（最常用）
+        controlIndex = actions.indexOfFirst { it.id == "play" }.coerceAtLeast(0)
     }
 
-    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    fun handleBack() {
+        when {
+            anyMenuOpen -> {
+                speedMenu = false; audioMenu = false; subMenu = false; playlistMenu = false
+            }
+            iptvPanelShown && focusArea == PlayerFocusArea.GUIDE -> {
+                focusArea = PlayerFocusArea.PLAYER
+                controlsVisible = false
+            }
+            else -> onBack()
+        }
+    }
+
+    /** 遥控器按键统一入口（根节点持有焦点） */
+    fun handleKey(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        // 菜单展开时由 Popup 处理按键
+        if (anyMenuOpen) return false
+        val key = event.key
+        if (key == Key.Back || key == Key.Escape) {
+            handleBack()
+            return true
+        }
+        if (errorShown) {
+            when (key) {
+                Key.DirectionLeft, Key.DirectionRight -> {
+                    errorFocusIndex = 1 - errorFocusIndex
+                    return true
+                }
+                Key.DirectionUp, Key.DirectionDown -> return true
+                Key.DirectionCenter, Key.Enter -> {
+                    if (errorFocusIndex == 0) {
+                        errorText = null
+                        scope.launch { openEntry(currentEntry) }
+                    } else {
+                        onBack()
+                    }
+                    return true
+                }
+                else -> return false
+            }
+        }
+        when (focusArea) {
+            PlayerFocusArea.CONTROLS -> {
+                when (key) {
+                    Key.DirectionLeft -> {
+                        controlIndex = if (actions.isEmpty()) 0 else ((controlIndex - 1) % actions.size + actions.size) % actions.size
+                        return true
+                    }
+                    Key.DirectionRight -> {
+                        controlIndex = if (actions.isEmpty()) 0 else (controlIndex + 1) % actions.size
+                        return true
+                    }
+                    Key.DirectionUp -> {
+                        focusArea = PlayerFocusArea.PLAYER
+                        return true
+                    }
+                    Key.DirectionDown -> return true
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar, Key.MediaPlayPause -> {
+                        val action = actions.getOrNull(controlIndex)
+                        if (action != null && action.enabled) action.onSelect()
+                        return true
+                    }
+                    Key.ChannelUp -> { if (params.iptv) switchIptv(-1); return true }
+                    Key.ChannelDown -> { if (params.iptv) switchIptv(1); return true }
+                    else -> return false
+                }
+            }
+            PlayerFocusArea.GUIDE -> {
+                when (key) {
+                    Key.DirectionUp -> { moveIptvSelection(-1); controlsVisible = true; return true }
+                    Key.DirectionDown -> { moveIptvSelection(1); controlsVisible = true; return true }
+                    Key.DirectionLeft -> { iptvFocusArea = "group"; return true }
+                    Key.DirectionRight -> { iptvFocusArea = "channel"; return true }
+                    Key.DirectionCenter, Key.Enter -> { confirmIptvSelection(); return true }
+                    Key.ChannelUp -> { switchIptv(-1); return true }
+                    Key.ChannelDown -> { switchIptv(1); return true }
+                    else -> return false
+                }
+            }
+            PlayerFocusArea.PLAYER -> {
+                when (key) {
+                    Key.DirectionCenter, Key.Enter, Key.Spacebar, Key.MediaPlayPause -> {
+                        togglePlay()
+                        return true
+                    }
+                    Key.DirectionLeft -> {
+                        if (params.iptv) switchIptv(-1) else MpvEngine.seekBy(-10_000)
+                        controlsVisible = true
+                        return true
+                    }
+                    Key.DirectionRight -> {
+                        if (params.iptv) switchIptv(1) else MpvEngine.seekBy(10_000)
+                        controlsVisible = true
+                        return true
+                    }
+                    Key.DirectionUp -> {
+                        controlsVisible = true
+                        if (params.iptv && iptvGroups.isNotEmpty()) {
+                            focusArea = PlayerFocusArea.GUIDE
+                            iptvFocusArea = "channel"
+                        }
+                        return true
+                    }
+                    Key.DirectionDown -> {
+                        if (!controlsVisible) {
+                            controlsVisible = true
+                            return true
+                        }
+                        if (params.iptv && iptvGroups.isNotEmpty()) {
+                            // IPTV：下键进入节目单选台；再按上键返回画面
+                            focusArea = PlayerFocusArea.GUIDE
+                            iptvFocusArea = "channel"
+                        } else {
+                            enterControls()
+                        }
+                        return true
+                    }
+                    Key.ChannelUp -> { if (params.iptv) switchIptv(-1); return true }
+                    Key.ChannelDown -> { if (params.iptv) switchIptv(1); return true }
+                    else -> return false
+                }
+            }
+            else -> return false
+        }
+    }
+
+    BackHandler {
+        handleBack()
+    }
+
+    // 进入页面/错误态变化时确保根节点持有焦点（视频页焦点永不丢失的关键）
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        runCatching { rootFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(errorShown) {
+        if (tvMode) runCatching { rootFocusRequester.requestFocus() }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(focusRequester)
+            .focusRequester(rootFocusRequester)
+            // onKeyEvent 必须在 focusable 之前（作为焦点节点的父节点才能收到按键）
+            .onKeyEvent { event -> handleKey(event) }
             .focusable()
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                // IPTV 节目单显示时：上下选台/选分类、左右切列、确认换台
-                if (iptvPanelShown) {
-                    when (event.key) {
-                        Key.DirectionUp -> { moveIptvSelection(-1); controlsVisible = true; return@onKeyEvent true }
-                        Key.DirectionDown -> { moveIptvSelection(1); controlsVisible = true; return@onKeyEvent true }
-                        Key.DirectionLeft -> { iptvFocusArea = "group"; return@onKeyEvent true }
-                        Key.DirectionRight -> { iptvFocusArea = "channel"; return@onKeyEvent true }
-                        Key.DirectionCenter, Key.Enter -> { confirmIptvSelection(); return@onKeyEvent true }
-                        else -> Unit
-                    }
-                }
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.Spacebar, Key.MediaPlayPause -> {
-                        togglePlay()
-                        true
-                    }
-                    Key.DirectionLeft -> {
-                        if (params.iptv) switchIptv(-1) else MpvEngine.seekBy(-10_000)
-                        controlsVisible = true
-                        true
-                    }
-                    Key.DirectionRight -> {
-                        if (params.iptv) switchIptv(1) else MpvEngine.seekBy(10_000)
-                        controlsVisible = true
-                        true
-                    }
-                    Key.DirectionUp, Key.DirectionDown -> {
-                        // 非 IPTV 时上下键用于唤出工具栏
-                        if (!controlsVisible) {
-                            controlsVisible = true
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Key.Back, Key.Escape -> {
-                        onBack()
-                        true
-                    }
-                    else -> false
-                }
-            }
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { controlsVisible = true },
@@ -605,7 +818,12 @@ fun VideoPlayerScreen(
                     }
                 }
             }
-            .clickable { controlsVisible = !controlsVisible }
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    controlsVisible = !controlsVisible
+                    if (!controlsVisible) focusArea = PlayerFocusArea.PLAYER
+                }
+            }
     ) {
         // 视频画面
         AndroidView(
@@ -657,9 +875,15 @@ fun VideoPlayerScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(err, color = Color(0xFFCCCCCC), fontSize = 14.sp)
                 Spacer(Modifier.height(16.dp))
-                androidx.compose.material3.Button(onClick = { errorText = null; scope.launch { openEntry(currentEntry) } }) { Text("重试") }
+                androidx.compose.material3.Button(
+                    onClick = { errorText = null; scope.launch { openEntry(currentEntry) } },
+                    modifier = Modifier.manualFocus(tvMode && errorShown && errorFocusIndex == 0, RoundedCornerShape(24.dp))
+                ) { Text("重试") }
                 Spacer(Modifier.height(8.dp))
-                androidx.compose.material3.OutlinedButton(onClick = onBack) { Text("返回", color = Color.White) }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onBack,
+                    modifier = Modifier.manualFocus(tvMode && errorShown && errorFocusIndex == 1, RoundedCornerShape(24.dp))
+                ) { Text("返回", color = Color.White) }
             }
         }
 
@@ -679,7 +903,10 @@ fun VideoPlayerScreen(
                         modifier = Modifier.fillMaxWidth().background(Color(0x99000000)).padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White) }
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.manualFocus(actionFocused("back"))
+                        ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White) }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val sub = when {
@@ -698,7 +925,7 @@ fun VideoPlayerScreen(
                 // hideToolbar：IPTV 等场景只保留画面（对齐鸿蒙 param.hideToolbar）
                 if (!params.hideToolbar) {
                     Column(modifier = Modifier.fillMaxWidth().background(Color(0x99000000)).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        // 进度条
+                        // 进度条（触屏拖动；TV 遥控器用左右键快退/快进或控制栏按钮）
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(Fmt.duration(positionMs), color = Color.White, fontSize = 12.sp)
                             Slider(
@@ -709,7 +936,10 @@ fun VideoPlayerScreen(
                                     dragPosition = -1f
                                 },
                                 enabled = durationMs > 0,
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                                    .focusProperties { canFocus = false }
                             )
                             Text(Fmt.duration(durationMs), color = Color.White, fontSize = 12.sp)
                         }
@@ -720,27 +950,45 @@ fun VideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (params.iptv && currentIptvChannels.isNotEmpty()) {
-                                IconButton(onClick = { switchIptv(-1) }) { Icon(Icons.Default.Replay10, contentDescription = "上一台", tint = Color.White) }
+                                IconButton(
+                                    onClick = { switchIptv(-1); controlsVisible = true },
+                                    modifier = Modifier.manualFocus(actionFocused("prev"))
+                                ) { Icon(Icons.Default.Replay10, contentDescription = "上一台", tint = Color.White) }
                             } else {
-                                IconButton(onClick = { MpvEngine.seekBy(-10_000); controlsVisible = true }) {
+                                IconButton(
+                                    onClick = { MpvEngine.seekBy(-10_000); controlsVisible = true },
+                                    modifier = Modifier.manualFocus(actionFocused("rew"))
+                                ) {
                                     Icon(Icons.Default.Replay10, contentDescription = "快退 10 秒", tint = Color.White)
                                 }
                             }
-                            IconButton(onClick = { togglePlay() }) {
+                            IconButton(
+                                onClick = { togglePlay() },
+                                modifier = Modifier.manualFocus(actionFocused("play"))
+                            ) {
                                 Icon(if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (state.playing) "暂停" else "播放", tint = Color.White, modifier = Modifier.size(34.dp))
                             }
                             if (params.iptv && currentIptvChannels.isNotEmpty()) {
-                                IconButton(onClick = { switchIptv(1) }) { Icon(Icons.Default.Forward10, contentDescription = "下一台", tint = Color.White) }
+                                IconButton(
+                                    onClick = { switchIptv(1); controlsVisible = true },
+                                    modifier = Modifier.manualFocus(actionFocused("next"))
+                                ) { Icon(Icons.Default.Forward10, contentDescription = "下一台", tint = Color.White) }
                             } else {
-                                IconButton(onClick = { MpvEngine.seekBy(10_000); controlsVisible = true }) {
+                                IconButton(
+                                    onClick = { MpvEngine.seekBy(10_000); controlsVisible = true },
+                                    modifier = Modifier.manualFocus(actionFocused("ff"))
+                                ) {
                                     Icon(Icons.Default.Forward10, contentDescription = "快进 10 秒", tint = Color.White)
                                 }
                             }
                             Box {
-                                IconButton(onClick = { speedMenu = true }) { Icon(Icons.Default.Speed, contentDescription = "倍速", tint = Color.White) }
+                                IconButton(
+                                    onClick = { speedMenu = true },
+                                    modifier = Modifier.manualFocus(actionFocused("speed"))
+                                ) { Icon(Icons.Default.Speed, contentDescription = "倍速", tint = Color.White) }
                                 DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                     PlaybackSpeeds.LIST.forEach { sp ->
-                                        DropdownMenuItem(
+                                        TvDropdownMenuItem(
                                             text = { Text(PlaybackSpeeds.label(sp), color = if (sp == state.speed) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                                             onClick = { speedMenu = false; MpvEngine.setSpeed(sp) }
                                         )
@@ -748,12 +996,16 @@ fun VideoPlayerScreen(
                                 }
                             }
                             Box {
-                                IconButton(onClick = { audioMenu = true }, enabled = state.audioTracks.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { audioMenu = true },
+                                    enabled = state.audioTracks.isNotEmpty(),
+                                    modifier = Modifier.manualFocus(actionFocused("audio"))
+                                ) {
                                     Icon(Icons.Default.Audiotrack, contentDescription = "音轨", tint = if (state.audioTracks.isNotEmpty()) Color.White else Color(0x66FFFFFF))
                                 }
                                 DropdownMenu(expanded = audioMenu, onDismissRequest = { audioMenu = false }) {
                                     state.audioTracks.forEach { track: TrackOption ->
-                                        DropdownMenuItem(
+                                        TvDropdownMenuItem(
                                             text = { Text(track.label, color = if (track.index == state.selectedAudioId) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                                             onClick = { audioMenu = false; MpvEngine.selectAudio(track.index) }
                                         )
@@ -761,21 +1013,24 @@ fun VideoPlayerScreen(
                                 }
                             }
                             Box {
-                                IconButton(onClick = { subMenu = true }) {
+                                IconButton(
+                                    onClick = { subMenu = true },
+                                    modifier = Modifier.manualFocus(actionFocused("sub"))
+                                ) {
                                     Icon(Icons.Default.Subtitles, contentDescription = "字幕", tint = Color.White)
                                 }
                                 DropdownMenu(expanded = subMenu, onDismissRequest = { subMenu = false }) {
-                                    DropdownMenuItem(
+                                    TvDropdownMenuItem(
                                         text = { Text("关闭字幕", color = if (state.selectedSubtitleId == SubtitleIds.OFF) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                                         onClick = { subMenu = false; subtitleTouched = true; MpvEngine.selectSubtitle(SubtitleIds.OFF) }
                                     )
                                     state.subtitleTracks.forEach { track ->
-                                        DropdownMenuItem(
+                                        TvDropdownMenuItem(
                                             text = { Text(track.label, color = if (track.id == state.selectedSubtitleId) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                                             onClick = { subMenu = false; subtitleTouched = true; MpvEngine.selectSubtitle(track.id) }
                                         )
                                     }
-                                    DropdownMenuItem(
+                                    TvDropdownMenuItem(
                                         text = { Text("选择本地字幕…") },
                                         onClick = { subMenu = false; localSubPicker.launch(arrayOf("*/*")) }
                                     )
@@ -784,12 +1039,15 @@ fun VideoPlayerScreen(
                             // 播放列表菜单（仅存储库视频）
                             if (!params.iptv && params.streamUrl.isEmpty() && playlist.isNotEmpty()) {
                                 Box {
-                                    IconButton(onClick = { playlistMenu = true }) {
+                                    IconButton(
+                                        onClick = { playlistMenu = true },
+                                        modifier = Modifier.manualFocus(actionFocused("playlist"))
+                                    ) {
                                         Icon(Icons.Default.PlaylistPlay, contentDescription = "播放列表 ${playlistIndex + 1}/${playlist.size}", tint = Color.White)
                                     }
                                     DropdownMenu(expanded = playlistMenu, onDismissRequest = { playlistMenu = false }) {
                                         playlist.forEachIndexed { i, entry ->
-                                            DropdownMenuItem(
+                                            TvDropdownMenuItem(
                                                 text = {
                                                     Text(
                                                         entry.name,
@@ -817,7 +1075,10 @@ fun VideoPlayerScreen(
         }
 
         // IPTV 模式：左侧分类 + 右侧频道节目单（对齐鸿蒙 iptvGuidePanel）
-        if (iptvPanelShown && iptvGroups.isNotEmpty()) {
+        if (iptvPanelShown) {
+            val guideFocused = focusArea == PlayerFocusArea.GUIDE
+            val groupColumnFocused = guideFocused && iptvFocusArea == "group"
+            val channelColumnFocused = guideFocused && iptvFocusArea == "channel"
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -825,6 +1086,7 @@ fun VideoPlayerScreen(
                     .fillMaxHeight(0.76f)
                     .padding(start = 8.dp)
                     .background(Color(0xAA000000), RoundedCornerShape(16.dp))
+                    .then(if (guideFocused) Modifier.border(2.dp, Color(0xFFE54835), RoundedCornerShape(16.dp)) else Modifier)
             ) {
                 // 左列：分类
                 Column(modifier = Modifier.width(120.dp).fillMaxHeight().padding(6.dp)) {
@@ -832,23 +1094,29 @@ fun VideoPlayerScreen(
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
                         }
-                        Text("分类", color = Color(0x99FFFFFF), fontSize = 11.sp)
+                        Text("分类", color = if (groupColumnFocused) Color.White else Color(0x99FFFFFF), fontSize = 11.sp)
                     }
                     LazyColumn(state = groupListState) {
                         itemsIndexed(iptvGroups) { i, group ->
+                            val selected = i == safeGroupIndex
                             Text(
                                 group.first,
-                                color = if (i == iptvGroupIndex) Color.White else Color(0xE6FFFFFF),
+                                color = if (selected) Color.White else Color(0xE6FFFFFF),
                                 fontSize = 13.sp,
-                                fontWeight = if (i == iptvGroupIndex) FontWeight.Medium else FontWeight.Normal,
+                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
                                     .background(
-                                        if (i == iptvGroupIndex) Color(0x33E54835) else Color.Transparent,
+                                        if (selected) Color(0x33E54835) else Color.Transparent,
                                         RoundedCornerShape(8.dp)
+                                    )
+                                    .then(
+                                        if (groupColumnFocused && selected) {
+                                            Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                                        } else Modifier
                                     )
                                     .clickable {
                                         iptvGroupIndex = i
@@ -863,8 +1131,8 @@ fun VideoPlayerScreen(
                 // 右列：频道
                 Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(6.dp)) {
                     Text(
-                        iptvGroups.getOrNull(iptvGroupIndex)?.first ?: "",
-                        color = Color.White,
+                        iptvGroups.getOrNull(safeGroupIndex)?.first ?: "",
+                        color = if (channelColumnFocused) Color.White else Color(0xCCFFFFFF),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -873,13 +1141,19 @@ fun VideoPlayerScreen(
                     )
                     LazyColumn(state = channelListState) {
                         itemsIndexed(currentIptvChannels) { i, channel ->
+                            val selected = i == safeChannelIndex
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp)
                                     .background(
-                                        if (i == iptvChannelIndex) Color(0x40E54835) else Color.Transparent,
+                                        if (selected) Color(0x40E54835) else Color.Transparent,
                                         RoundedCornerShape(8.dp)
+                                    )
+                                    .then(
+                                        if (channelColumnFocused && selected) {
+                                            Modifier.border(2.dp, Color.White, RoundedCornerShape(8.dp))
+                                        } else Modifier
                                     )
                                     .clickable {
                                         iptvChannelIndex = i
@@ -890,7 +1164,7 @@ fun VideoPlayerScreen(
                             ) {
                                 Text(
                                     channel.name,
-                                    color = if (i == iptvChannelIndex) Color.White else Color(0xE6FFFFFF),
+                                    color = if (selected) Color.White else Color(0xE6FFFFFF),
                                     fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

@@ -69,10 +69,11 @@
 1. **SAF 目录树在本模拟器（API 30，320×640）上无法通过 DocumentsUI 进入子目录**（系统选择器自身问题），未能完成"选目录 → 浏览 → 本机播放"的端到端冒烟；已用 `file://` 来源（应用私有目录）验证浏览/预览/mpv 播放，建议在真机/更大的模拟器上复测 SAF。
 2. **mpv 在 x86_64 模拟器**：已在 API 30 x86_64 模拟器验证 `gpu-context=android` + 软件解码可渲染画面（SMPTE 彩条）并输出音频；4K/硬解表现以真机为准。
 3. **`MPV_FORMAT_NONE` 属性订阅**：`track-list` 订阅用于触发轨道刷新，若 0.4.1 JNI 不回调 `MPV_FORMAT_NONE`，则在 `FILE_LOADED` 后已主动调用 `refreshTracks()`，功能不受影响。
-4. **键盘/遥控器**：视频页实现 DPAD 中间键播放暂停、左右 seek（IPTV 换台）、上下（IPTV 节目单选台/选分类、非 IPTV 唤出工具栏）、左/右切列、确认换台；图片查看器支持左右切图、确认键切换 2.5×/复位；`ui/components/Focus.kt` 为来源卡片/文件行/IPTV 频道/设置行提供 `forceTvLayout` 下的焦点高亮，首页首个来源卡片自动获得默认焦点；宽屏 NavigationRail 在普通二级页面常驻。其余页面的焦点顺序依赖 Compose 默认焦点系统，未逐页做 TV 走查。
+4. **键盘/遥控器**：`LocalTvFocus`（`ui/components/Focus.kt`）统一判定 TV 设备（`uiMode=television`）、强制大屏布局或键盘输入模式；`focusRing` 为所有可交互控件（按钮/图标按钮/Chip/菜单项/列表行/卡片/开关/滑块/导航栏项/视频控制栏/节目单）提供 3dp 焦点边框 + 轻微放大。各页面根容器使用 `tvFocusGuard`（`pageRoot`）保证进入页面、数据加载完成、弹层关闭、视频返回后焦点自动落到首个可用控件，永不丢失。视频页由根节点唯一持有焦点：方向键/确认键统一处理（画面：确认播放暂停、左右 seek/换台、上下唤出控制栏/节目单；控制栏：左右在按钮间移动、确认执行、上键回画面；IPTV 节目单：上下选台并自动滚动到选中项、左右切列、确认换台、支持频道键）；控制栏仅在焦点停在画面且无菜单打开时自动隐藏。图片查看器根节点持有焦点（左右切图、确认缩放、上键顶部按钮、下键链接按钮）；文本预览支持上下键滚动；设置页整行开关与左右键调滑块；音频页默认聚焦播放按钮。手机触屏交互不变。
 5. **音频歌词**：主界面内联滚动歌词并随播放高亮（对齐鸿蒙）；音频信息面板通过头部“信息”按钮弹出。
 6. **扫描填写（PairingServer）** 的 HTML 表单与鸿蒙版对齐，但 Android 13+ 在部分设备上后台 Wi-Fi 获取局域网 IP 可能返回空，`LanAddress.firstIpv4` 回退 `127.0.0.1`（仅本机可达）。
-7. **EPG 台标**：`EpgRepository` 只解析 `<channel>` 台标（含名称模糊包含匹配），**不解析** `<programme>` 节目单（对齐鸿蒙版，界面仅使用台标；EPG 可达 7MB / 数万条节目单，逐条解析在 Android 上非常慢且无人使用）。EPG 在后台异步加载，不阻塞频道列表显示。设置里的 `epgUrl` 优先于 m3u 头部 `x-tvg-url`（对齐鸿蒙）。
+7. **EPG 台标**：`EpgRepository` 只解析 `<channel>` 台标（含名称模糊包含匹配与结果缓存），**不解析** `<programme>` 节目单（对齐鸿蒙版，界面仅使用台标；EPG 可达 7MB / 数万条节目单，逐条解析在 Android 上非常慢且无人使用）。读取按 8MB 限长流式读入、用 `indexOf` 线性定位 `<channel>` 块并限制 2 万频道，最近一次成功结果按 URL 缓存在内存；EPG 在后台异步加载，不阻塞频道列表显示。设置里的 `epgUrl` 优先于 m3u 头部 `x-tvg-url`（对齐鸿蒙）。
+   - **IPTV 大播放列表**：解析/分组全部在 `Dispatchers.Default`/`IO` 线程；`IptvParser` 预编译正则、`lineSequence` 逐行解析、按（分组+URL）去重并限制 10 万频道；频道落盘改为 `filesDir/iptv/playlist.json`（`JsonReader`/`JsonWriter` 流式读写 + 临时文件原子替换，不再塞进 SharedPreferences），`IptvStore` 以 `StateFlow<IptvState>` 懒加载（`ensureLoaded()` 在 IO/Default 线程，Application 启动不解析）；进入 IPTV 页优先展示缓存，只有地址变化或手动刷新才联网；刷新时保留旧列表并显示进度条，同一时间只保留一个刷新/EPG 任务。旧版 `tomato_iptv` 的 `channels_json` 在首次加载时自动迁移并清理。
 8. **`FtpFs` 显式 FTPS**：端口 21 时按 AUTH TLS 处理；部分服务器要求 `execPBSZ/execPROT` 顺序或证书配置，需真机验证。
 9. **SMB / FTP 真实服务器未在本机验证**：已通过 smbj / commons-net 编译与接口适配，但模拟器冒烟只覆盖了本机目录与 WebDAV（见下）。
 10. **文档预览渲染尺寸**：DOCX/PPTX 在窄屏上按固定纸张宽度渲染，需要双指缩放查看；与鸿蒙版 `maximum-scale=6` 一致。

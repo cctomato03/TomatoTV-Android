@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ import com.cctomato.tv.app.AppContainer
 import com.cctomato.tv.data.cache.CacheStats
 import com.cctomato.tv.data.cache.SourceCacheStat
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.pageRoot
 import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.ImageMemoryCache
 import com.cctomato.tv.util.ThumbnailService
@@ -51,6 +53,8 @@ fun CacheScreen(onBack: () -> Unit) {
     val container = AppContainer.get()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
+    val refreshRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var stats by remember { mutableStateOf(CacheStats()) }
     var sources by remember { mutableStateOf<List<SourceCacheStat>>(emptyList()) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -68,7 +72,14 @@ fun CacheScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { reload() }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = confirmClear,
+            contentKey = listOf(sources.size, confirmClear),
+            requesters = arrayOf(refreshRequester)
+        )
+    ) {
         PageHeader(title = "缓存管理", onBack = onBack)
         Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Card(
@@ -88,12 +99,12 @@ fun CacheScreen(onBack: () -> Unit) {
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
+                com.cctomato.tv.ui.components.TvOutlinedButton(
                     onClick = { scope.launch { reload() } },
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).focusRequester(refreshRequester),
                     shape = RoundedCornerShape(24.dp)
                 ) { Text("刷新") }
-                Button(
+                com.cctomato.tv.ui.components.TvButton(
                     onClick = { confirmClear = true },
                     enabled = stats.fileCount > 0,
                     modifier = Modifier.weight(1f).height(48.dp),
@@ -120,7 +131,7 @@ fun CacheScreen(onBack: () -> Unit) {
                                     Text(sourceName(stat.sourceId), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                                     Text("${stat.fileCount} 个文件 · ${Fmt.size(stat.totalBytes)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                TextButton(onClick = {
+                                com.cctomato.tv.ui.components.TvTextButton(onClick = {
                                     scope.launch {
                                         withContext(Dispatchers.IO) { container.cache.clearSource(stat.sourceId) }
                                         Toast.makeText(context, "已清理该存储的缓存", Toast.LENGTH_SHORT).show()
@@ -148,7 +159,7 @@ fun CacheScreen(onBack: () -> Unit) {
             title = { Text("清理缓存") },
             text = { Text("确定清理全部 ${stats.fileCount} 个缓存文件（${Fmt.size(stats.totalBytes)}）？不会影响存储来源配置。") },
             confirmButton = {
-                TextButton(onClick = {
+                com.cctomato.tv.ui.components.TvTextButton(onClick = {
                     confirmClear = false
                     scope.launch {
                         withContext(Dispatchers.IO) { container.cache.clearAll() }
@@ -159,7 +170,7 @@ fun CacheScreen(onBack: () -> Unit) {
                     }
                 }) { Text("清理", color = MaterialTheme.colorScheme.primary) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } }
+            dismissButton = { com.cctomato.tv.ui.components.TvTextButton(onClick = { confirmClear = false }) { Text("取消") } }
         )
     }
 }

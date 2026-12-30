@@ -81,4 +81,4 @@ cache
 
 ## 测试
 
-`app/src/test/java/com/cctomato/tv/LogicTest.kt` 覆盖纯逻辑（18 个测试方法，含断点布局、`SafeLink.firstUrlAnyScheme`、EPG 模糊匹配、洗牌队列、扫码表单解码、EXIF 方向/采样、IPTV 分组回退），详见 `docs/BUILD.md`。
+`app/src/test/java/com/cctomato/tv/LogicTest.kt` 覆盖纯逻辑（24 个测试方法，含断点布局、`SafeLink.firstUrlAnyScheme`、EPG 模糊匹配与大 EPG 解析、洗牌队列、扫码表单解码、EXIF 方向/采样、IPTV 分组回退与去重/大列表、TV 设备焦点判定），详见 `docs/BUILD.md`。

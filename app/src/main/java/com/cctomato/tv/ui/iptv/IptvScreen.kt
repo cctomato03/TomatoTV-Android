@@ -1,6 +1,7 @@
 package com.cctomato.tv.ui.iptv
 
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -30,14 +32,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -48,9 +47,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -71,8 +74,16 @@ import com.cctomato.tv.ui.Breakpoint
 import com.cctomato.tv.ui.Layout
 import com.cctomato.tv.ui.MediaParams
 import com.cctomato.tv.ui.components.EmptyState
+import com.cctomato.tv.ui.components.LocalTvFocus
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.TvFilterChip
+import com.cctomato.tv.ui.components.TvIconButton
+import com.cctomato.tv.ui.components.TvOutlinedButton
+import com.cctomato.tv.ui.components.TvTextButton
 import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
+import com.cctomato.tv.ui.components.tvFocusRing
+import com.cctomato.tv.ui.components.tvRowFocus
 import com.cctomato.tv.util.BusKeys
 import com.cctomato.tv.util.EpgIndex
 import com.cctomato.tv.util.EpgRepository
@@ -81,8 +92,11 @@ import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.IptvParser
 import com.cctomato.tv.util.Logger
 import com.cctomato.tv.util.QrCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -94,7 +108,14 @@ private val iptvHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
 }
 
-/** IPTV 页（对齐鸿蒙 IptvPage：m3u/txt 解析、分组、EPG 台标、播放记录、扫码填写） */
+/**
+ * IPTV 页（对齐鸿蒙 IptvPage：m3u/txt 解析、分组、EPG 台标、播放记录、扫码填写）。
+ *
+ * 性能要点：
+ * - 频道与分组来自 IptvStore 的 StateFlow（磁盘缓存懒加载、后台解析），页面不再自己下载/解析；
+ * - 进入页面优先展示缓存，只有播放列表地址变化或用户点刷新才联网；
+ * - 下载、解析、分组、落盘、EPG 全部在 IO/Default 线程，可取消，主线程只做状态赋值。
+ */
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
 fun IptvScreen(
@@ -108,12 +129,13 @@ fun IptvScreen(
     val wide = Layout.isWide(breakpoint)
     val settingsRevision by container.settingsStore.revision.collectAsState()
     val settings = remember(settingsRevision) { container.settings() }
-    var channels by remember { mutableStateOf(container.iptvStore.list()) }
-    var groups by remember { mutableStateOf(IptvParser.group(channels)) }
-    var selectedGroup by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val iptvState by container.iptvStore.state.collectAsState()
+    val channels = iptvState.channels
+    val groups = iptvState.groups
+    var selectedGroup by rememberSaveable { mutableIntStateOf(0) }
+    val safeGroup = selectedGroup.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
     var epg by remember { mutableStateOf(EpgIndex()) }
+    var loadedEpgUrl by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(container.playHistoryStore.list(PlayHistoryScope.IPTV)) }
     var showHistory by remember { mutableStateOf(false) }
     var pairingVisible by remember { mutableStateOf(false) }
@@ -122,38 +144,48 @@ fun IptvScreen(
     var qrBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var pairingServer by remember { mutableStateOf<PairingServer?>(null) }
     val playlistUrl = settings.iptvUrl
-    var loadedUrl by remember { mutableStateOf("") }
-    // EPG 加载令牌：新请求会覆盖旧请求的结果
-    val epgToken = remember { IntArray(1) }
+    // 本次进入页面已经自动尝试过的 URL：失败后不自动重试，避免错误循环
+    var lastAttemptUrl by remember { mutableStateOf("") }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var epgJob by remember { mutableStateOf<Job?>(null) }
+    val channelListState = rememberLazyListState()
+    val groupListState = rememberLazyListState()
+    val firstChannelRequester = remember { FocusRequester() }
+    val headerRequester = remember { FocusRequester() }
 
-    /** EPG 台标异步加载：不阻塞频道列表显示（EPG 可能数 MB，下载耗时明显） */
+    // 磁盘缓存懒加载（IO 线程），完成后 StateFlow 更新触发界面
+    LaunchedEffect(Unit) { container.iptvStore.ensureLoaded() }
+
+    /** EPG 台标异步加载：不阻塞频道列表显示（EPG 可能数 MB，下载耗时明显）；同一 URL 不重复下载 */
     fun loadEpg(url: String) {
+        if (url == loadedEpgUrl) return
+        epgJob?.cancel()
+        loadedEpgUrl = url
         if (url.isEmpty()) {
-            epgToken[0]++
             epg = EpgIndex()
             return
         }
-        val myToken = epgToken[0] + 1
-        epgToken[0] = myToken
-        scope.launch {
+        epgJob = scope.launch {
             val loaded = try {
-                withContext(Dispatchers.IO) { EpgRepository.load(url) }
+                withContext(Dispatchers.IO) { EpgRepository.load(url) { isActive } }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 EpgIndex()
             }
-            if (myToken == epgToken[0]) epg = loaded
+            epg = loaded
         }
     }
 
     fun refreshFromUrl() {
         val target = container.settings().iptvUrl
         if (target.isEmpty()) {
-            error = "请先在设置中填写 IPTV 播放列表地址"
+            container.iptvStore.updateStatus(false, "请先在设置中填写 IPTV 播放列表地址")
             return
         }
-        loading = true
-        error = null
-        scope.launch {
+        refreshJob?.cancel()
+        container.iptvStore.updateStatus(true, null)
+        refreshJob = scope.launch {
             try {
                 val content = withContext(Dispatchers.IO) {
                     val req = Request.Builder().url(target).header("User-Agent", "Mozilla/5.0 (Linux; Android) TomatoTV/1.9").build()
@@ -162,44 +194,59 @@ fun IptvScreen(
                         resp.body?.string() ?: ""
                     }
                 }
-                val parsed = IptvParser.parse(content)
+                // 大播放列表解析放 Default 线程，避免主线程 ANR
+                val parsed = withContext(Dispatchers.Default) { IptvParser.parse(content) }
                 if (parsed.isEmpty()) throw IllegalStateException("未解析到频道，请检查文件格式")
-                withContext(Dispatchers.IO) { container.iptvStore.replaceAll(parsed) }
-                channels = parsed
-                groups = IptvParser.group(parsed)
-                selectedGroup = 0
-                loadedUrl = target
-                // EPG 地址：设置里的 epgUrl 优先，其次 m3u 头部 x-tvg-url（对齐鸿蒙）；异步加载不阻塞列表
+                // EPG 地址：设置里的 epgUrl 优先，其次 m3u 头部 x-tvg-url（对齐鸿蒙）；随列表一起持久化
                 val epgUrl = container.settings().epgUrl.ifEmpty { IptvParser.epgUrl(content) }
+                container.iptvStore.replaceAll(target, parsed, epgUrl)
                 loadEpg(epgUrl)
-                Logger.info("Iptv", "已解析 ${parsed.size} 个频道，${groups.size} 个分组")
+                Logger.info("Iptv", "已解析 ${parsed.size} 个频道")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                error = when {
+                val msg = when {
                     e.message?.contains("未解析") == true -> e.message
                     else -> "读取播放列表失败，请检查链接或网络"
                 }
-            } finally {
-                loading = false
+                container.iptvStore.updateStatus(false, msg)
             }
         }
     }
 
-    // 进入页面 / 设置变化：按设置的 IPTV 地址加载或清空；EPG 地址变化时重新加载台标
-    LaunchedEffect(playlistUrl, settingsRevision) {
+    // 进入页面 / 设置变化：地址变化或无缓存时才联网；已有缓存直接展示
+    LaunchedEffect(playlistUrl, settingsRevision, iptvState.loaded) {
+        if (!iptvState.loaded) return@LaunchedEffect
         if (playlistUrl.isEmpty()) {
-            if (channels.isNotEmpty()) {
-                withContext(Dispatchers.IO) { container.iptvStore.replaceAll(emptyList()) }
-                channels = emptyList()
-                groups = emptyList()
+            if (iptvState.channels.isNotEmpty() || iptvState.url.isNotEmpty()) {
+                withContext(Dispatchers.IO) { container.iptvStore.clear() }
             }
-            loadedUrl = ""
+            lastAttemptUrl = ""
             loadEpg("")
             return@LaunchedEffect
         }
-        if (playlistUrl != loadedUrl || channels.isEmpty()) {
+        val cachedMatches = iptvState.url == playlistUrl && iptvState.channels.isNotEmpty()
+        if (cachedMatches) {
+            // 缓存命中：不重新下载播放列表；EPG 地址变化时才重新加载台标（EpgRepository 有内存缓存）
+            val desiredEpg = container.settings().epgUrl.ifEmpty { iptvState.epgUrl }
+            loadEpg(desiredEpg)
+        } else if (lastAttemptUrl != playlistUrl) {
+            lastAttemptUrl = playlistUrl
             refreshFromUrl()
-        } else if (container.settings().epgUrl.isNotEmpty()) {
-            loadEpg(container.settings().epgUrl)
+        }
+    }
+
+    // 切换分组后频道列表回到顶部
+    LaunchedEffect(safeGroup) {
+        if (channels.isNotEmpty()) runCatching { channelListState.scrollToItem(0) }
+    }
+
+    // 频道数据异步到达/切换分组后，把焦点从页头兜底位置移到首个频道，遥控器可直接选台
+    LaunchedEffect(channels.size, safeGroup, tvMode) {
+        val groupChannels = groups.getOrNull(safeGroup)?.second
+        if (tvMode && !groupChannels.isNullOrEmpty()) {
+            withFrameNanos { }
+            runCatching { firstChannelRequester.requestFocus() }
         }
     }
 
@@ -222,7 +269,13 @@ fun IptvScreen(
         qrBitmap = null
     }
 
-    DisposableEffect(Unit) { onDispose { pairingServer?.stopServer() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            pairingServer?.stopServer()
+            refreshJob?.cancel()
+            epgJob?.cancel()
+        }
+    }
 
     fun openPairing() {
         pairingError = ""
@@ -239,6 +292,7 @@ fun IptvScreen(
             handler = { form: PairingForm ->
                 if (form.url.isNotBlank()) {
                     container.settingsStore.setIptvUrl(form.url.trim())
+                    lastAttemptUrl = ""
                     refreshFromUrl()
                 }
             },
@@ -283,13 +337,35 @@ fun IptvScreen(
         onOpenVideo(MediaParams(path = channel.url, name = channel.name, kind = PreviewKind.VIDEO, streamUrl = channel.url, hideToolbar = true, iptv = true))
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val list = groups.getOrNull(safeGroup)?.second ?: emptyList()
+    val overlayOpen = showHistory || pairingVisible
+    val loading = iptvState.refreshing && channels.isEmpty() && iptvState.error == null
+    val errorText = iptvState.error
+
+    Column(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = overlayOpen,
+            contentKey = listOf(iptvState.loaded, channels.size, groups.size, safeGroup, loading, errorText),
+            requesters = arrayOf(firstChannelRequester, headerRequester)
+        )
+    ) {
         PageHeader(title = "IPTV") {
-            IconButton(onClick = { showHistory = true }) { Icon(Icons.Default.History, contentDescription = "IPTV 播放记录") }
-            IconButton(onClick = { refreshFromUrl() }, enabled = !loading) { Icon(Icons.Default.Refresh, contentDescription = "刷新播放列表") }
-            if (wide) {
-                IconButton(onClick = { openPairing() }) { Icon(Icons.Default.QrCode2, contentDescription = "手机扫码填写") }
+            TvIconButton(
+                onClick = { showHistory = true },
+                modifier = Modifier.focusRequester(headerRequester)
+            ) { Icon(Icons.Default.History, contentDescription = "IPTV 播放记录") }
+            TvIconButton(onClick = { refreshFromUrl() }, enabled = !iptvState.refreshing) {
+                Icon(Icons.Default.Refresh, contentDescription = "刷新播放列表")
             }
+            if (wide) {
+                TvIconButton(onClick = { openPairing() }) { Icon(Icons.Default.QrCode2, contentDescription = "手机扫码填写") }
+            }
+        }
+
+        // 刷新时保留旧列表，仅顶部显示进度条
+        if (iptvState.refreshing && channels.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         when {
@@ -300,13 +376,13 @@ fun IptvScreen(
                     Text("正在解析播放列表…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            error != null -> EmptyState(
+            errorText != null && channels.isEmpty() -> EmptyState(
                 icon = Icons.Default.LiveTv,
-                title = error ?: "读取失败",
+                title = errorText,
                 detail = "在设置中填写 IPTV 播放列表地址（m3u/m3u8/txt）后刷新",
                 modifier = Modifier.weight(1f)
             ) {
-                OutlinedButton(onClick = { refreshFromUrl() }) { Text("重试") }
+                TvOutlinedButton(onClick = { refreshFromUrl() }) { Text("重试") }
             }
             channels.isEmpty() -> EmptyState(
                 icon = Icons.Default.LiveTv,
@@ -314,54 +390,84 @@ fun IptvScreen(
                 detail = "在设置中填写 IPTV 播放列表地址，或使用手机扫码填写",
                 modifier = Modifier.weight(1f)
             ) {
-                OutlinedButton(onClick = { if (wide) openPairing() else refreshFromUrl() }) { Text(if (wide) "手机扫码填写" else "刷新") }
+                TvOutlinedButton(onClick = { if (wide) openPairing() else refreshFromUrl() }) { Text(if (wide) "手机扫码填写" else "刷新") }
             }
             else -> {
-                // 分组 chips
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    itemsIndexed(groups) { i, group ->
-                        FilterChip(
-                            selected = i == selectedGroup,
-                            onClick = { selectedGroup = i },
-                            label = { Text("${group.first} (${group.second.size})") }
-                        )
+                // 窄屏：顶部分组 chips（宽屏/大屏用左侧分类栏，不再重复显示 chips）
+                if (!wide) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(groups) { i, group ->
+                            TvFilterChip(
+                                selected = i == safeGroup,
+                                onClick = { selectedGroup = i },
+                                label = { Text("${group.first} (${group.second.size})") }
+                            )
+                        }
                     }
                 }
-                val list = groups.getOrNull(selectedGroup)?.second ?: emptyList()
                 if (wide) {
                     Row(modifier = Modifier.fillMaxSize()) {
                         // 左侧分类栏
-                        LazyColumn(modifier = Modifier.width(180.dp).fillMaxHeight(), contentPadding = PaddingValues(8.dp)) {
+                        LazyColumn(
+                            state = groupListState,
+                            modifier = Modifier.width(180.dp).fillMaxHeight(),
+                            contentPadding = PaddingValues(8.dp)
+                        ) {
                             itemsIndexed(groups) { i, group ->
+                                val shape = RoundedCornerShape(10.dp)
                                 Text(
                                     "${group.first} (${group.second.size})",
-                                    fontWeight = if (i == selectedGroup) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (i == selectedGroup) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.fillMaxWidth().clickable { selectedGroup = i }.padding(horizontal = 10.dp, vertical = 12.dp)
+                                    fontWeight = if (i == safeGroup) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (i == safeGroup) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (i == safeGroup) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                            shape
+                                        )
+                                        .tvRowFocus(shape)
+                                        .clickable { selectedGroup = i }
+                                        .padding(horizontal = 10.dp, vertical = 12.dp)
                                 )
                             }
                         }
                         LazyColumn(
+                            state = channelListState,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             contentPadding = PaddingValues(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(list, key = { it.url + it.name }) { channel ->
-                                ChannelRow(channel, epg, tvMode, onClick = { playChannel(channel) })
+                            itemsIndexed(list) { index, channel ->
+                                ChannelRow(
+                                    channel = channel,
+                                    epg = epg,
+                                    tvMode = tvMode,
+                                    modifier = if (index == 0) Modifier.focusRequester(firstChannelRequester) else Modifier,
+                                    onClick = { playChannel(channel) }
+                                )
                             }
                         }
                     }
                 } else {
                     LazyColumn(
+                        state = channelListState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(list, key = { it.url + it.name }) { channel ->
-                            ChannelRow(channel, epg, tvMode, onClick = { playChannel(channel) })
+                        itemsIndexed(list) { index, channel ->
+                            ChannelRow(
+                                channel = channel,
+                                epg = epg,
+                                tvMode = tvMode,
+                                modifier = if (index == 0) Modifier.focusRequester(firstChannelRequester) else Modifier,
+                                onClick = { playChannel(channel) }
+                            )
                         }
                     }
                 }
@@ -371,24 +477,37 @@ fun IptvScreen(
 
     if (showHistory) {
         ModalBottomSheet(onDismissRequest = { showHistory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            val firstHistoryRequester = remember { FocusRequester() }
+            LaunchedEffect(showHistory, history.size) {
+                if (tvMode && history.isNotEmpty()) {
+                    withFrameNanos { }
+                    runCatching { firstHistoryRequester.requestFocus() }
+                }
+            }
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("IPTV 播放记录", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    if (history.isNotEmpty()) TextButton(onClick = {
+                    if (history.isNotEmpty()) TvTextButton(onClick = {
                         container.playHistoryStore.clear(PlayHistoryScope.IPTV)
                         history = emptyList()
                     }) { Text("清空") }
+                    TvTextButton(onClick = { showHistory = false }) { Text("关闭") }
                 }
                 if (history.isEmpty()) {
                     Text("暂无播放记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 24.dp))
                 } else {
                     LazyColumn(modifier = Modifier.height(420.dp)) {
-                        items(history, key = { it.key }) { record ->
+                        itemsIndexed(history, key = { _, record -> record.key }) { index, record ->
+                            val shape = RoundedCornerShape(10.dp)
                             Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    showHistory = false
-                                    onOpenVideo(MediaParams(path = record.streamUrl, name = record.title, kind = PreviewKind.VIDEO, streamUrl = record.streamUrl, hideToolbar = true, iptv = true))
-                                }.padding(vertical = 10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (index == 0) Modifier.focusRequester(firstHistoryRequester) else Modifier)
+                                    .tvRowFocus(shape)
+                                    .clickable {
+                                        showHistory = false
+                                        onOpenVideo(MediaParams(path = record.streamUrl, name = record.title, kind = PreviewKind.VIDEO, streamUrl = record.streamUrl, hideToolbar = true, iptv = true))
+                                    }.padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -397,7 +516,7 @@ fun IptvScreen(
                                     Text(record.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(Fmt.dateTime(record.playedAt), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                IconButton(onClick = {
+                                TvIconButton(onClick = {
                                     container.playHistoryStore.remove(PlayHistoryScope.IPTV, record.key)
                                     history = container.playHistoryStore.list(PlayHistoryScope.IPTV)
                                 }) { Icon(Icons.Default.Delete, contentDescription = "删除记录") }
@@ -426,20 +545,30 @@ fun IptvScreen(
                 if (pairingError.isNotEmpty()) Text(pairingError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                 if (pairingUrl.isNotEmpty()) Text(pairingUrl, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("手机与大屏需在同一局域网；提交后本链接立即失效，关闭此窗口会停止服务。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TvOutlinedButton(onClick = { stopPairing() }) { Text("关闭") }
             }
         }
     }
 }
 
 @Composable
-private fun ChannelRow(channel: IptvChannel, epg: EpgIndex, tvMode: Boolean, onClick: () -> Unit) {
-    val logo = channel.logo.ifEmpty { epg.iconFor(channel.tvgId, channel.name) }
+private fun ChannelRow(
+    channel: IptvChannel,
+    epg: EpgIndex,
+    tvMode: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    // 台标解析结果按频道+EPG 缓存，滚动时不再重复 O(N) 模糊匹配
+    val logo = remember(channel.url, channel.name, channel.tvgId, channel.logo, epg) {
+        channel.logo.ifEmpty { epg.iconFor(channel.tvgId, channel.name) }
+    }
     val shape = RoundedCornerShape(14.dp)
     Card(
         onClick = onClick,
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        modifier = Modifier.fillMaxWidth().focusRing(shape, tvMode, MaterialTheme.colorScheme.primary)
+        modifier = modifier.fillMaxWidth().focusRing(shape, tvMode, MaterialTheme.colorScheme.primary)
     ) {
         Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (logo.isNotEmpty()) {

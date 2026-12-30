@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -55,9 +56,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -79,6 +82,9 @@ import com.cctomato.tv.model.PreviewKind
 import com.cctomato.tv.playback.AudioSession
 import com.cctomato.tv.ui.MediaParams
 import com.cctomato.tv.ui.components.PageHeader
+import com.cctomato.tv.ui.components.focusRing
+import com.cctomato.tv.ui.components.pageRoot
+import com.cctomato.tv.ui.components.tvRowFocus
 import com.cctomato.tv.util.Fmt
 import com.cctomato.tv.util.LyricsRepository
 import kotlinx.coroutines.Dispatchers
@@ -100,9 +106,12 @@ fun AudioPlayerScreen(
     val container = AppContainer.get()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tvMode = com.cctomato.tv.ui.components.LocalTvFocus.current
     val mpv by MpvEngine.state.collectAsState()
     val ui by AudioSession.ui.collectAsState()
     val settings = container.settings()
+    val playRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val speedButtonRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     var playMode by remember { mutableStateOf(settings.playMode) }
     var sheet by remember { mutableStateOf("") }
@@ -181,7 +190,14 @@ fun AudioPlayerScreen(
     val playlist = ui.playlist
     val playlistIndex = ui.index
 
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+    Box(
+        modifier = Modifier.pageRoot(
+            enabled = tvMode,
+            overlayOpen = sheet.isNotEmpty() || speedMenu,
+            contentKey = listOf(ui.currentPath, sheet, speedMenu),
+            requesters = arrayOf(playRequester)
+        ).background(MaterialTheme.colorScheme.surface)
+    ) {
         // 封面模糊背景
         val art: Bitmap? = ui.cover
         if (art != null) {
@@ -197,17 +213,33 @@ fun AudioPlayerScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             PageHeader(title = "正在播放", subtitle = playlist.getOrNull(playlistIndex)?.name ?: "", onBack = onBack) {
                 Box {
-                    IconButton(onClick = { speedMenu = true }) { Icon(Icons.Default.Speed, contentDescription = "倍速") }
-                    DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                    IconButton(
+                        onClick = { speedMenu = true },
+                        modifier = Modifier.focusRequester(speedButtonRequester).focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
+                    ) { Icon(Icons.Default.Speed, contentDescription = "倍速") }
+                    DropdownMenu(
+                        expanded = speedMenu,
+                        onDismissRequest = {
+                            speedMenu = false
+                            if (tvMode) runCatching { speedButtonRequester.requestFocus() }
+                        }
+                    ) {
                         PlaybackSpeeds.LIST.forEach { sp ->
-                            DropdownMenuItem(
+                            com.cctomato.tv.ui.components.TvDropdownMenuItem(
                                 text = { Text(PlaybackSpeeds.label(sp), color = if (sp == mpv.speed) MaterialTheme.colorScheme.primary else Color.Unspecified) },
-                                onClick = { speedMenu = false; AudioSession.setSpeed(sp) }
+                                onClick = {
+                                    speedMenu = false
+                                    AudioSession.setSpeed(sp)
+                                    if (tvMode) runCatching { speedButtonRequester.requestFocus() }
+                                }
                             )
                         }
                     }
                 }
-                IconButton(onClick = { sheet = "info" }) { Icon(Icons.Default.Info, contentDescription = "音频信息") }
+                IconButton(
+                    onClick = { sheet = "info" },
+                    modifier = Modifier.focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
+                ) { Icon(Icons.Default.Info, contentDescription = "音频信息") }
             }
 
             Column(
@@ -271,7 +303,7 @@ fun AudioPlayerScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(Fmt.duration(positionMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Slider(
+                    com.cctomato.tv.ui.components.TvSlider(
                         value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                         onValueChange = { dragPosition = it },
                         onValueChangeFinished = {
@@ -279,6 +311,7 @@ fun AudioPlayerScreen(
                             dragPosition = -1f
                         },
                         enabled = durationMs > 0,
+                        step = 0.02f,
                         modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                     )
                     Text(Fmt.duration(durationMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -289,12 +322,19 @@ fun AudioPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { AudioSession.previous() }) {
+                    IconButton(
+                        onClick = { AudioSession.previous() },
+                        modifier = Modifier.focusRing(CircleShape, tvMode, accentColor)
+                    ) {
                         Icon(Icons.Default.SkipPrevious, contentDescription = "上一首", modifier = Modifier.size(36.dp))
                     }
                     IconButton(
                         onClick = { AudioSession.toggle() },
-                        modifier = Modifier.size(72.dp).background(accentColor, RoundedCornerShape(50))
+                        modifier = Modifier
+                            .size(72.dp)
+                            .background(accentColor, RoundedCornerShape(50))
+                            .focusRequester(playRequester)
+                            .focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
                     ) {
                         Icon(
                             if (mpv.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -303,7 +343,10 @@ fun AudioPlayerScreen(
                             modifier = Modifier.size(38.dp)
                         )
                     }
-                    IconButton(onClick = { AudioSession.next() }) {
+                    IconButton(
+                        onClick = { AudioSession.next() },
+                        modifier = Modifier.focusRing(CircleShape, tvMode, accentColor)
+                    ) {
                         Icon(Icons.Default.SkipNext, contentDescription = "下一首", modifier = Modifier.size(36.dp))
                     }
                 }
@@ -315,7 +358,10 @@ fun AudioPlayerScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { cyclePlayMode() }) {
+                    IconButton(
+                        onClick = { cyclePlayMode() },
+                        modifier = Modifier.focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
+                    ) {
                         Icon(
                             when (playMode) {
                                 AudioPlayMode.SINGLE -> Icons.Default.RepeatOne
@@ -325,7 +371,10 @@ fun AudioPlayerScreen(
                             contentDescription = AudioPlayMode.label(playMode)
                         )
                     }
-                    IconButton(onClick = { sheet = "playlist" }) { Icon(Icons.Default.QueueMusic, contentDescription = "播放列表") }
+                    IconButton(
+                        onClick = { sheet = "playlist" },
+                        modifier = Modifier.focusRing(CircleShape, tvMode, MaterialTheme.colorScheme.primary)
+                    ) { Icon(Icons.Default.QueueMusic, contentDescription = "播放列表") }
                 }
                 Text(AudioPlayMode.label(playMode), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(12.dp))
@@ -335,16 +384,30 @@ fun AudioPlayerScreen(
 
     if (sheet == "playlist") {
         ModalBottomSheet(onDismissRequest = { sheet = "" }, sheetState = sheetState) {
+            val firstItemRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(playlist.size) {
+                if (tvMode && playlist.isNotEmpty()) {
+                    withFrameNanos { }
+                    runCatching { firstItemRequester.requestFocus() }
+                }
+            }
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-                Text("播放列表（${playlist.size}）", style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("播放列表（${playlist.size}）", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    com.cctomato.tv.ui.components.TvTextButton(onClick = { sheet = "" }) { Text("关闭") }
+                }
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(modifier = Modifier.height(420.dp)) {
                     itemsIndexed(playlist) { i, item ->
+                        val shape = RoundedCornerShape(10.dp)
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                sheet = ""
-                                scope.launch { AudioSession.playIndex(i) }
-                            }.padding(vertical = 10.dp, horizontal = 4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                                .then(if (i == 0) Modifier.focusRequester(firstItemRequester) else Modifier)
+                                .tvRowFocus(shape)
+                                .clickable {
+                                    sheet = ""
+                                    scope.launch { AudioSession.playIndex(i) }
+                                }.padding(vertical = 10.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null, tint = if (i == playlistIndex) accentColor else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -365,7 +428,10 @@ fun AudioPlayerScreen(
             Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)
             ) {
-                Text("音频信息", style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("音频信息", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    com.cctomato.tv.ui.components.TvTextButton(onClick = { sheet = "" }) { Text("关闭") }
+                }
                 Spacer(Modifier.height(8.dp))
                 Column(modifier = Modifier.height(440.dp).verticalScroll(rememberScrollState())) {
                     InfoRow("标题", ui.title.ifEmpty { params.name })

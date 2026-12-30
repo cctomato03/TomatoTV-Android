@@ -28,6 +28,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +44,7 @@ fun PageHeader(
     title: String,
     subtitle: String = "",
     onBack: (() -> Unit)? = null,
+    backFocusRequester: FocusRequester? = null,
     actions: @Composable () -> Unit = {}
 ) {
     Row(
@@ -52,7 +55,13 @@ fun PageHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack) {
+            val tv = LocalTvFocus.current
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .then(if (backFocusRequester != null) Modifier.focusRequester(backFocusRequester) else Modifier)
+                    .focusRing(CircleShape, tv, MaterialTheme.colorScheme.primary)
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             Spacer(Modifier.width(4.dp))
@@ -149,10 +158,18 @@ fun Tag(text: String, color: Color = MaterialTheme.colorScheme.primary, backgrou
 
 /** 圆形图标按钮（页面头部操作） */
 @Composable
-fun RoundIconButton(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
+fun RoundIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val tv = LocalTvFocus.current
     IconButton(
         onClick = onClick,
-        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+            .focusRing(CircleShape, tv, MaterialTheme.colorScheme.primary)
     ) {
         Icon(icon, contentDescription = contentDescription, tint = MaterialTheme.colorScheme.onSurface)
     }
