@@ -36,7 +36,7 @@
 3. **字幕**：内嵌文本字幕、内嵌 PGS 图形字幕、外挂 SRT/ASS/VTT/SUP 均由 mpv/libass 直接渲染，不再移植鸿蒙版的 `SubtitleManager` / `SupSubtitle` 叠层解析。外挂字幕从同目录匹配同名字幕文件，经本机 `MediaStreamServer` 以 URL 交给 `sub-add`；字幕菜单另提供“选择本地字幕…”（系统文件选择器，复制到 `cacheDir` 后 `sub-add`）。容器加载后按鸿蒙 `pickDefaultSubtitle` 策略默认选择：第一个外挂文本字幕 → 第一个内嵌文本轨 → 关闭。
 4. **M2TS/TS 时长**：优先使用 mpv 的 duration；仅当 duration 缺失时用移植的 `MpegTsDuration`（PCR 首尾差值，只读头尾）回退驱动进度条与 seek。
 5. **远程/本机播放**：统一经本机回环 HTTP 代理 `MediaStreamServer`（NanoHTTPD，127.0.0.1 随机端口，20 字符 token，Range/206/416，单次响应上限 64MB）交给 mpv；本机 SAF 文件也走代理（`LocalFs.readRange` 使用 `ParcelFileDescriptor` + `FileChannel` 随机读），避免 content:// 兼容问题。
-6. **自动横屏**：仅在窄屏（smallestScreenWidthDp < 600）且非 IPTV/流媒体时设置 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`，退出恢复 `UNSPECIFIED`；宽屏/平板/大屏不强制旋转。
+6. **自动横屏**：进入视频页（含流媒体/IPTV，对齐鸿蒙 `enterLandscape`）即设置 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`，退出恢复 `UNSPECIFIED`；仅大屏设备（≥840dp 或电视）不强制旋转。使用 `SENSOR_LANDSCAPE` 而非 `LANDSCAPE`，可无视手机系统旋转锁。
 7. **播放列表与 IPTV 节目单**：底栏“列表”按钮弹出同目录视频（名称升序、当前项高亮）；IPTV 模式隐藏顶栏（返回入口在节目单内），左侧分类 + 右侧频道两层节目单，遥控器上/下选台、左/右切列、确认换台，换台即写 IPTV 播放记录（`key=iptv|url`、`hideToolbar=true`）。`hideToolbar` 为 true 时隐藏底栏。
 8. **亮度与常亮**：上下滑手势调窗口亮度，退出页面恢复进入前亮度；`FLAG_KEEP_SCREEN_ON` 仅在播放/缓冲时保持，暂停/出错恢复系统息屏。
 

@@ -181,8 +181,13 @@ fun VideoPlayerScreen(
             window?.decorView?.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or
                 View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         }
-        val isPhone = context.resources.configuration.smallestScreenWidthDp < 600
-        if (isPhone && !params.iptv && params.streamUrl.isEmpty()) {
+        // 自动横屏（对齐鸿蒙 enterLandscape）：除智慧屏/2in1 外，进入视频页一律横屏——
+        // 包含流媒体与 IPTV（此前错误地排除了 streamUrl/iptv，导致这两类视频不旋转）。
+        // 用 SENSOR_LANDSCAPE 而非 LANDSCAPE：手机常锁定竖屏，SENSOR_LANDSCAPE 可无视系统旋转锁。
+        val configuration = context.resources.configuration
+        val isTv = (configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+        val isLargeScreen = configuration.smallestScreenWidthDp >= 840
+        if (!isTv && !isLargeScreen) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
         originalBrightness = window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
