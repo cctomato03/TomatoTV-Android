@@ -15,7 +15,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -219,25 +218,31 @@ class WebDavFs(
         private fun selfPathOf(basePath: String, path: String): String {
             val base = trimTrailingSlash(basePath)
             val clean = PathGuard.normalize(path)
-            if (clean == "/") {
-                return base
+            if (base.isEmpty() || base == "/") {
+                return clean
             }
-            return "$base/$clean"
+            // clean 已以 / 开头，直接拼接，避免出现 "/dav//相册" 导致自身条目比对失败
+            return trimTrailingSlash("$base$clean")
         }
 
+        /**
+         * 判断 href 是否指向 PROPFIND 的自身条目。
+         * 先逐字比较；再兜底“自身是 selfPath 后缀”，用于反向代理/URL 重写后
+         * href 不带完整 base 前缀的服务端。同名真实子目录的路径比 selfPath 更长，
+         * 不会被后缀规则误删。
+         */
         private fun isSelfPath(itemPath: String, selfPath: String): Boolean {
-            val a = normalizeHrefPath(itemPath)
-            val b = normalizeHrefPath(selfPath)
-            return a == b
+            val target = normalizeHrefPath(itemPath)
+            val self = normalizeHrefPath(selfPath)
+            if (target == self) {
+                return true
+            }
+            return target.length < self.length && self.endsWith(target)
         }
 
+        /** 仅做尾斜杠归一；pathOfHref 与 URI.path 已解码一次，这里不能再解码 */
         private fun normalizeHrefPath(path: String): String {
-            var decoded = path
-            try {
-                decoded = URLDecoder.decode(path.replace("+", "%2B"), "UTF-8")
-            } catch (_: Exception) {
-            }
-            val trimmed = trimTrailingSlash(decoded)
+            val trimmed = trimTrailingSlash(path.trim())
             return if (trimmed.isEmpty()) "/" else trimmed
         }
     }
