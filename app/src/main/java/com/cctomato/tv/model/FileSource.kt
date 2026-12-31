@@ -21,6 +21,8 @@ data class FileSource(
     val username: String = "",
     val password: String = "",
     val secure: Boolean = false,
+    /** 自定义 HTTP 请求头（多行 "名称: 值"，仅 WebDAV 的 HTTP 请求实际使用） */
+    val customHeaders: String = "",
     val builtIn: Boolean = false
 )
 

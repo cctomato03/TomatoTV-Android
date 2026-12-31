@@ -16,6 +16,7 @@ import com.cctomato.tv.model.FileKinds
 import com.cctomato.tv.model.FileSource
 import com.cctomato.tv.model.SourceType
 import com.cctomato.tv.server.MediaStreamServer
+import com.cctomato.tv.util.CustomHeaders
 import com.cctomato.tv.util.Logger
 
 /**
@@ -35,7 +36,7 @@ class FileRepository(
         val password = sourceStore.passwordOf(source)
         val client: FileSystemClient = when (source.type) {
             SourceType.LOCAL -> LocalFs(context, source.localUri)
-            SourceType.WEBDAV -> WebDavFs(source.url, source.username, password)
+            SourceType.WEBDAV -> WebDavFs(source.url, source.username, password, CustomHeaders.parse(source.customHeaders))
             SourceType.FTP -> FtpFs(source.host, source.port, source.username, password, source.rootPath, source.secure)
             SourceType.SMB -> SmbFs(source, password)
         }
@@ -64,7 +65,7 @@ class FileRepository(
         val password = sourceStore.passwordOf(source)
         val client: FileSystemClient = when (source.type) {
             SourceType.LOCAL -> LocalFs(context, source.localUri)
-            SourceType.WEBDAV -> WebDavFs(source.url, source.username, password)
+            SourceType.WEBDAV -> WebDavFs(source.url, source.username, password, CustomHeaders.parse(source.customHeaders))
             SourceType.FTP -> FtpFs(source.host, source.port, source.username, password, source.rootPath, source.secure)
             SourceType.SMB -> SmbFs(source, password)
         }

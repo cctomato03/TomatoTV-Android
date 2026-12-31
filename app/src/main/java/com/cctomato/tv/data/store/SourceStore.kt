@@ -55,6 +55,7 @@ class SourceStore {
             username = item.username,
             password = "",
             secure = item.secure,
+            customHeaders = item.customHeaders,
             builtIn = item.builtIn
         )
     }

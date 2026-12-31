@@ -3,6 +3,7 @@ package com.cctomato.tv.data.fs
 import com.cctomato.tv.model.FileEntry
 import com.cctomato.tv.model.FileEntryFactory
 import com.cctomato.tv.model.SourceUrl
+import com.cctomato.tv.util.CustomHeaders
 import com.cctomato.tv.util.Logger
 import com.cctomato.tv.util.PathGuard
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +25,9 @@ import java.util.concurrent.TimeUnit
 class WebDavFs(
     baseUrl: String,
     private val username: String,
-    private val password: String
+    private val password: String,
+    /** 来源配置的自定义 Header（列目录、stat、Range 读取、测试连接全部携带） */
+    private val customHeaders: List<CustomHeaders.Field> = emptyList()
 ) : FileSystemClient {
 
     private val baseUrl: String = baseUrl.trim().trimEnd('/')
@@ -52,6 +55,11 @@ class WebDavFs(
 
     private fun authRequest(url: String): Request.Builder {
         val builder = Request.Builder().url(url)
+        // 先写自定义 Header：同名的 Authorization（已填用户名密码时）、Range、Depth、Content-Type
+        // 随后由应用覆盖，避免用户配置破坏 Range 播放或认证
+        for (header in customHeaders) {
+            builder.header(header.name, header.value)
+        }
         if (authHeader != null) {
             builder.header("Authorization", authHeader)
         }

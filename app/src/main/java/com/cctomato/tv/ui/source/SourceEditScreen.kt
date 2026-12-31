@@ -69,6 +69,7 @@ import com.cctomato.tv.ui.Layout
 import com.cctomato.tv.ui.components.PageHeader
 import com.cctomato.tv.ui.components.focusRing
 import com.cctomato.tv.ui.components.pageRoot
+import com.cctomato.tv.util.CustomHeaders
 import com.cctomato.tv.util.QrCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,12 +104,14 @@ fun SourceEditScreen(
     var password by remember { mutableStateOf(savedPassword) }
     var localUri by remember { mutableStateOf(existing?.localUri ?: "") }
     var secure by remember { mutableStateOf(existing?.secure ?: false) }
+    var customHeaders by remember { mutableStateOf(existing?.customHeaders ?: "") }
     var showPassword by remember { mutableStateOf(false) }
 
     var nameError by remember { mutableStateOf("") }
     var addressError by remember { mutableStateOf("") }
     var hostError by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf("") }
+    var customHeadersError by remember { mutableStateOf("") }
 
     var testing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -197,7 +200,8 @@ fun SourceEditScreen(
         return base.copy(
             type = type, name = name.trim(), url = url.trim(), host = host.trim(), port = port,
             share = share.trim(), rootPath = rootPath.trim(), domain = domain.trim(),
-            username = username.trim(), password = password, localUri = localUri, secure = secure
+            username = username.trim(), password = password, localUri = localUri, secure = secure,
+            customHeaders = customHeaders.trim()
         )
     }
 
@@ -206,6 +210,7 @@ fun SourceEditScreen(
         addressError = ""
         hostError = ""
         localError = ""
+        customHeadersError = ""
         var ok = true
         if (name.trim().isEmpty()) { nameError = "请输入名称"; ok = false }
         when (type) {
@@ -223,6 +228,10 @@ fun SourceEditScreen(
             SourceType.LOCAL -> {
                 if (localUri.isEmpty()) { localError = "请选择目录"; ok = false }
             }
+        }
+        CustomHeaders.validate(customHeaders)?.let {
+            customHeadersError = it
+            ok = false
         }
         return ok
     }
@@ -387,6 +396,34 @@ fun SourceEditScreen(
                         tvMode,
                         MaterialTheme.colorScheme.primary
                     )
+                )
+            }
+
+            Column {
+                OutlinedTextField(
+                    value = customHeaders,
+                    onValueChange = {
+                        customHeaders = it
+                        customHeadersError = ""
+                    },
+                    label = { Text("自定义 Header") },
+                    placeholder = { Text("每行一条，例如：\nUser-Agent: pan.baidu.com") },
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 6,
+                    isError = customHeadersError.isNotEmpty(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().focusRing(
+                        RoundedCornerShape(14.dp),
+                        tvMode,
+                        MaterialTheme.colorScheme.primary
+                    )
+                )
+                if (customHeadersError.isNotEmpty()) FieldError(customHeadersError)
+                Text(
+                    "仅 WebDAV 的 HTTP 请求会携带；每行格式为 名称: 值。Range、Depth 及已填用户名密码时的 Authorization 不会被覆盖。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
